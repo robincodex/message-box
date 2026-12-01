@@ -28,6 +28,11 @@ internal sealed class DesktopState : IAsyncDisposable
     private readonly Dictionary<string, Task> _workers = [];
 
     /// <summary>
+    /// 获取已通知消息的记录，保证同一条消息被多个订阅收到时只提醒一次。
+    /// </summary>
+    private readonly NotificationTracker _notified = new();
+
+    /// <summary>
     /// 获取 UI 线程的同步上下文。
     /// </summary>
     private SynchronizationContext? _ui;
@@ -38,7 +43,12 @@ internal sealed class DesktopState : IAsyncDisposable
     public ClientStore Store { get; }
 
     /// <summary>
-    /// 获取各订阅当前的中文连接状态。
+    /// 获取当前生效的客户端偏好。
+    /// </summary>
+    public ClientSettings Settings { get; private set; }
+
+    /// <summary>
+    /// 获取各订阅当前的连接状态文本。
     /// </summary>
     public Dictionary<string, string> ConnectionStates { get; } = [];
 
@@ -46,6 +56,11 @@ internal sealed class DesktopState : IAsyncDisposable
     /// 在目录、消息或连接状态改变后通知窗口刷新。
     /// </summary>
     public event Action<bool, bool>? Changed;
+
+    /// <summary>
+    /// 在需要显示系统通知时于 UI 线程触发。
+    /// </summary>
+    public event Action<DesktopNotification>? Notified;
 
     /// <summary>
     /// 为当前用户打开独立缓存，不将本地数据放入安装或代码目录。
@@ -57,8 +72,32 @@ internal sealed class DesktopState : IAsyncDisposable
             "MessageBox"
         );
         Store = new ClientStore(Path.Combine(directory, "client.db"));
-        Store.DeleteExpired();
+        Settings = Store.GetSettings();
+        Store.DeleteExpired(Settings.RetentionDays);
     }
+
+    /// <summary>
+    /// 保存偏好并立即应用开机启动与本地保留期限；语言和字体由调用方提示重启生效。
+    /// </summary>
+    /// <param name="settings">新的偏好。</param>
+    public void SaveSettings(ClientSettings settings)
+    {
+        Store.SaveSettings(settings);
+        StartupRegistration.Apply(settings.LaunchAtStartup);
+        bool retentionChanged = settings.RetentionDays != Settings.RetentionDays;
+        Settings = settings;
+        if (retentionChanged && Store.DeleteExpired(settings.RetentionDays) != 0)
+            Changed?.Invoke(false, true);
+    }
+
+    /// <summary>
+    /// 修改订阅的系统通知设置，后续到达的消息立即按新设置判断。
+    /// </summary>
+    /// <param name="id">本地订阅标识。</param>
+    /// <param name="enabled">是否开启系统通知。</param>
+    /// <param name="tags">通知标签。</param>
+    public void UpdateNotification(string id, bool enabled, IEnumerable<string> tags) =>
+        Store.UpdateNotification(id, enabled, tags);
 
     /// <summary>
     /// 在窗口加载后捕获上下文，并恢复所有尚未失效的订阅。
@@ -86,7 +125,15 @@ internal sealed class DesktopState : IAsyncDisposable
     /// <param name="link">已认证的消息站连接。</param>
     /// <param name="info">服务端返回的预览。</param>
     /// <param name="name">用户确认的订阅名称。</param>
-    public void Add(SubscriptionLink link, SubscriptionInfo info, string name)
+    /// <param name="notify">是否开启系统通知。</param>
+    /// <param name="notifyTags">通知标签。</param>
+    public void Add(
+        SubscriptionLink link,
+        SubscriptionInfo info,
+        string name,
+        bool notify,
+        IEnumerable<string> notifyTags
+    )
     {
         byte[] tokenBytes = Encoding.UTF8.GetBytes(link.Token);
         byte[] protectedToken;
@@ -102,7 +149,14 @@ internal sealed class DesktopState : IAsyncDisposable
         {
             CryptographicOperations.ZeroMemory(tokenBytes);
         }
-        Store.AddSubscription(link, info, name, Convert.ToBase64String(protectedToken));
+        Store.AddSubscription(
+            link,
+            info,
+            name,
+            Convert.ToBase64String(protectedToken),
+            notify,
+            notifyTags
+        );
         Start();
         Changed?.Invoke(true, true);
     }
@@ -141,12 +195,13 @@ internal sealed class DesktopState : IAsyncDisposable
                     using var client = new StationClient(
                         new SubscriptionLink(new Uri(subscription.BaseAddress), token)
                     );
-                    Update(id, "连接中", false);
+                    Update(id, L.T("连接中", "Connecting"), false);
                     SubscriptionInfo info = await client.GetInfoAsync(cancellation);
                     Store.UpdateInfo(id, info);
-                    Update(id, "同步中", true);
+                    Update(id, L.T("同步中", "Syncing"), true);
                     long cursor = subscription.Cursor;
                     bool initial = !subscription.IsInitialized;
+                    int missed = 0;
                     MessageSyncBatch batch;
                     do
                     {
@@ -156,11 +211,29 @@ internal sealed class DesktopState : IAsyncDisposable
                             throw new InvalidDataException("消息站未推进补发游标。");
                         }
                         Store.ApplyBatch(id, batch);
+                        // 首次同步的历史消息不通知；补发消息只计数，结束后合并为一条汇总。
+                        if (!initial)
+                            missed += TakeNotifiable(id, batch.Messages).Count;
                         cursor = Math.Max(cursor, batch.NextCursor);
                         initial = false;
-                        Update(id, "同步中", false, batch.Messages.Count != 0);
+                        Update(id, L.T("同步中", "Syncing"), false, batch.Messages.Count != 0);
                     } while (batch.HasMore);
-                    Update(id, "已连接", false);
+                    if (missed != 0)
+                    {
+                        Notify(
+                            new DesktopNotification(
+                                subscription.Name,
+                                L.T(
+                                    $"离线期间收到 {missed} 条新消息",
+                                    $"{missed} new messages while offline"
+                                ),
+                                id,
+                                null,
+                                null
+                            )
+                        );
+                    }
+                    Update(id, L.T("已连接", "Connected"), false);
                     await foreach (
                         MessageSyncBatch pushed in client.StreamAsync(cursor, cancellation)
                     )
@@ -175,7 +248,31 @@ internal sealed class DesktopState : IAsyncDisposable
                             info = await client.GetInfoAsync(cancellation);
                             Store.UpdateInfo(id, info);
                         }
-                        Update(id, "已连接", directoryChanged, pushed.Messages.Count != 0);
+                        foreach (MessageEnvelope message in TakeNotifiable(id, pushed.Messages))
+                        {
+                            string channel = info.Channels.FirstOrDefault(item =>
+                                item.Id == message.ChannelId
+                            )?.Name
+                                ?? message.ChannelId;
+                            Notify(
+                                new DesktopNotification(
+                                    $"{subscription.Name} · # {channel}",
+                                    NotificationRules.Summarize(
+                                        message,
+                                        L.T("[新消息]", "[New message]")
+                                    ),
+                                    id,
+                                    message.ChannelId,
+                                    message.Id
+                                )
+                            );
+                        }
+                        Update(
+                            id,
+                            L.T("已连接", "Connected"),
+                            directoryChanged,
+                            pushed.Messages.Count != 0
+                        );
                     }
                 }
                 catch (HttpRequestException exception)
@@ -185,7 +282,7 @@ internal sealed class DesktopState : IAsyncDisposable
                     )
                 {
                     Store.MarkRevoked(id);
-                    Update(id, "已失效", true);
+                    Update(id, L.T("已失效", "Revoked"), true);
                     return;
                 }
                 catch (Exception exception)
@@ -194,7 +291,7 @@ internal sealed class DesktopState : IAsyncDisposable
                             && !cancellation.IsCancellationRequested
                     )
                 {
-                    Update(id, "连接中断，5 秒后重试", false);
+                    Update(id, L.T("连接中断，5 秒后重试", "Disconnected, retrying in 5s"), false);
                     await Task.Delay(TimeSpan.FromSeconds(5), cancellation);
                 }
             }
@@ -209,9 +306,45 @@ internal sealed class DesktopState : IAsyncDisposable
                         or FormatException
             )
         {
-            Update(id, $"同步已停止：{exception.Message}", false);
+            Update(id, L.T("同步已停止：", "Sync stopped: ") + exception.Message, false);
         }
     }
+
+    /// <summary>
+    /// 按订阅当前的通知设置筛选消息，并登记为已通知；同一条消息只会被登记一次。
+    /// </summary>
+    /// <param name="id">本地订阅标识。</param>
+    /// <param name="messages">刚提交的消息。</param>
+    /// <returns>需要提醒的消息。</returns>
+    private List<MessageEnvelope> TakeNotifiable(string id, IReadOnlyList<MessageEnvelope> messages)
+    {
+        if (messages.Count == 0)
+            return [];
+        LocalSubscription subscription = Store.GetSubscriptions().Single(item => item.Id == id);
+        if (!subscription.NotifyEnabled)
+            return [];
+        IReadOnlySet<string> tags = subscription.NotifyTags;
+        return messages
+            .Where(message =>
+                NotificationRules.Matches(message, tags)
+                && _notified.TryMark(subscription.StationId, message.Id)
+            )
+            .ToList();
+    }
+
+    /// <summary>
+    /// 将通知投递到 UI 线程。
+    /// </summary>
+    /// <param name="notification">待显示的通知。</param>
+    private void Notify(DesktopNotification notification) =>
+        _ui!.Post(
+            _ =>
+            {
+                if (!_stop.IsCancellationRequested)
+                    Notified?.Invoke(notification);
+            },
+            null
+        );
 
     /// <summary>
     /// 将后台状态和刷新事件投递到窗口所属的 UI 线程。
@@ -250,3 +383,19 @@ internal sealed class DesktopState : IAsyncDisposable
         _stop.Dispose();
     }
 }
+
+/// <summary>
+/// 描述一条待显示的系统通知及点击后的定位目标。
+/// </summary>
+/// <param name="Title">通知标题。</param>
+/// <param name="Text">通知正文。</param>
+/// <param name="SubscriptionId">点击后打开的订阅。</param>
+/// <param name="ChannelId">点击后打开的频道；为空表示整个订阅。</param>
+/// <param name="MessageId">点击后定位的消息；为空表示不定位单条消息。</param>
+internal sealed record DesktopNotification(
+    string Title,
+    string Text,
+    string SubscriptionId,
+    string? ChannelId,
+    string? MessageId
+);

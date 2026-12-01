@@ -1,4 +1,4 @@
-using System.Runtime.Versioning;
+﻿using System.Runtime.Versioning;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using MessageBox.Core.Client;
@@ -67,22 +67,34 @@ internal sealed class MainWindow : Window
     /// <summary>
     /// 获取标题栏显示的当前导航名称。
     /// </summary>
-    private readonly ObservableValue<string> _heading = new("总览");
+    private readonly ObservableValue<string> _heading = new(L.T("总览", "Overview"));
 
     /// <summary>
     /// 获取当前可见消息数或空状态提示。
     /// </summary>
-    private readonly ObservableValue<string> _status = new("添加订阅以接收消息");
+    private readonly ObservableValue<string> _status = new(
+        L.T("添加订阅以接收消息", "Add a subscription to receive messages")
+    );
 
     /// <summary>
-    /// 获取主题按钮上显示的当前主题模式。
+    /// 获取当前是否选中了订阅或其频道，用于显示通知设置按钮。
     /// </summary>
-    private readonly ObservableValue<string> _themeLabel = new("主题：跟随系统");
+    private readonly ObservableValue<bool> _subscriptionSelected = new(false);
 
     /// <summary>
     /// 获取当前导航项。
     /// </summary>
-    private NavigationEntry _selected = new("overview", "总览", null, null);
+    private NavigationEntry _selected = new("overview", L.T("总览", "Overview"), null, null);
+
+    /// <summary>
+    /// 获取当前导航条目列表，用于通知点击后定位。
+    /// </summary>
+    private List<NavigationEntry> _entries = [];
+
+    /// <summary>
+    /// 获取当前列表中显示的消息，用于定位单条消息。
+    /// </summary>
+    private CachedMessage[] _visible = [];
 
     /// <summary>
     /// 标识导航刷新，防止重新绑定造成递归选择事件。
@@ -90,25 +102,106 @@ internal sealed class MainWindow : Window
     private bool _refreshing;
 
     /// <summary>
+    /// 标识程序主动高亮消息，避免选择事件立即清除高亮。
+    /// </summary>
+    private bool _highlighting;
+
+    /// <summary>
+    /// 获取是否以开机启动方式隐藏启动。
+    /// </summary>
+    private readonly bool _startHidden;
+
+    /// <summary>
+    /// 获取第二个实例启动时发出的激活信号。
+    /// </summary>
+    private readonly EventWaitHandle _activation;
+
+    /// <summary>
+    /// 获取激活信号的等待注册，窗口关闭时注销。
+    /// </summary>
+    private RegisteredWaitHandle? _activationWait;
+
+    /// <summary>
+    /// 获取托盘图标。
+    /// </summary>
+    private TrayIcon? _tray;
+
+    /// <summary>
+    /// 标识用户已选择退出，关闭时不再最小化到托盘。
+    /// </summary>
+    private bool _exiting;
+
+    /// <summary>
+    /// 标识本次运行是否已经提示过“仍在托盘运行”。
+    /// </summary>
+    private bool _trayHintShown;
+
+    /// <summary>
+    /// 获取最近一条系统通知，点击通知时据此定位。
+    /// </summary>
+    private DesktopNotification? _lastNotification;
+
+    /// <summary>
     /// 保存长期状态与一次性事件订阅。
     /// </summary>
     /// <param name="state">应用级缓存与连接任务所有者。</param>
-    public MainWindow(DesktopState state)
+    /// <param name="startHidden">是否只驻留托盘而不显示主界面。</param>
+    /// <param name="activation">其他实例请求显示主界面时发出的信号。</param>
+    public MainWindow(DesktopState state, bool startHidden, EventWaitHandle activation)
     {
         _state = state;
+        _startHidden = startHidden;
+        _activation = activation;
         _renderer = new MessageRenderer(_images);
         this.Resizable(1100, 760, minWidth: 760, minHeight: 520);
         this.OnLoaded(() =>
         {
+            if (_startHidden)
+                Hide();
             Refresh(true, true);
+            _tray = new TrayIcon(
+                L.T("消息盒子", "Message Box"),
+                L.T("显示主界面", "Open"),
+                L.T("退出", "Exit")
+            );
+            _tray.OpenRequested += ShowFromTray;
+            _tray.ExitRequested += ExitApplication;
+            _tray.NotificationClicked += OpenLastNotification;
+            SynchronizationContext ui = SynchronizationContext.Current!;
+            _activationWait = ThreadPool.RegisterWaitForSingleObject(
+                _activation,
+                (_, _) => ui.Post(_ => ShowFromTray(), null),
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false
+            );
             _state.Start();
+        });
+        this.OnClosing(args =>
+        {
+            if (_exiting || _state.Settings.CloseAction != "tray" || _tray is null)
+                return;
+            args.Cancel = true;
+            Hide();
+            if (!_trayHintShown)
+            {
+                _trayHintShown = true;
+                _tray.ShowNotification(
+                    L.T("消息盒子", "Message Box"),
+                    L.T("仍在托盘中运行", "Still running in the tray")
+                );
+            }
         });
         this.OnClosed(() =>
         {
             _state.Changed -= Refresh;
+            _state.Notified -= OnNotified;
+            _activationWait?.Unregister(null);
+            _tray?.Dispose();
             _images.Dispose();
         });
         _state.Changed += Refresh;
+        _state.Notified += OnNotified;
     }
 
     /// <summary>
@@ -129,7 +222,8 @@ internal sealed class MainWindow : Window
                 if (_refreshing || item is not NavigationEntry entry)
                     return;
                 _selected = entry;
-                _heading.Value = entry.Label;
+                _heading.Value = entry.Label.Trim();
+                _subscriptionSelected.Value = entry.SubscriptionId is not null;
                 BuildFilters(true);
                 LoadMessages();
             });
@@ -140,8 +234,8 @@ internal sealed class MainWindow : Window
             .WithTheme((theme, list) => list.Background(theme.Palette.WindowBackground))
             .OnSelectionChanged(item =>
             {
-                // 消息行只用于阅读，点击后不保留选中高亮。
-                if (item is not null)
+                // 消息行只用于阅读，点击后不保留选中高亮；通知定位的高亮除外。
+                if (item is not null && !_highlighting)
                     _messages.ClearSelection();
             })
             .ItemTemplate<CachedMessage>(
@@ -193,13 +287,31 @@ internal sealed class MainWindow : Window
                             .BorderThickness(new Thickness(0, 0, 0, 1))
                 )
                 .DockTop()
-                .Child(new TextBlock().Text("消息盒子").FontSize(16).Bold().CenterVertical()),
+                .Child(
+                    new TextBlock()
+                        .Text(L.T("消息盒子", "Message Box"))
+                        .FontSize(ThemeFontSize.Large)
+                        .Bold()
+                        .CenterVertical()
+                ),
             new Border()
                 .Padding(new Thickness(8))
                 .WithTheme((theme, border) => border.Background(FooterColor(theme)))
                 .DockBottom()
                 .Child(
-                    new Button().Content("＋ 添加订阅").StretchHorizontal().OnClick(AddSubscription)
+                    new Grid()
+                        .Columns("*,auto")
+                        .Spacing(8)
+                        .Children(
+                            new Button()
+                                .Content(L.T("＋ 添加订阅", "＋ Add subscription"))
+                                .StretchHorizontal()
+                                .OnClick(AddSubscription),
+                            new Button()
+                                .Content("⚙")
+                                .Column(1)
+                                .OnClick(() => _ = SettingsWindow.ShowAsync(this, _state))
+                        )
                 ),
             _navigation
         );
@@ -221,17 +333,22 @@ internal sealed class MainWindow : Window
                     .Columns("auto,*,auto")
                     .Spacing(12)
                     .Children(
-                        new TextBlock().BindText(_heading).FontSize(16).Bold().CenterVertical(),
+                        new TextBlock()
+                            .BindText(_heading)
+                            .FontSize(ThemeFontSize.Large)
+                            .Bold()
+                            .CenterVertical(),
                         MessageRenderer
                             .MutedText("", 12)
                             .BindText(_status)
                             .Column(1)
                             .CenterVertical(),
                         new Button()
-                            .BindContent(_themeLabel)
+                            .Content(L.T("🔔 通知", "🔔 Notifications"))
+                            .BindIsVisible(_subscriptionSelected)
                             .Column(2)
                             .CenterVertical()
-                            .OnClick(CycleTheme)
+                            .OnClick(EditNotifications)
                     )
             );
         var footer = new Border()
@@ -245,7 +362,7 @@ internal sealed class MainWindow : Window
             )
             .DockBottom()
             .Child(_filters);
-        this.Title("消息盒子")
+        this.Title(L.T("消息盒子", "Message Box"))
             .Content(
                 ThemedSurface(
                     new Grid()
@@ -259,18 +376,150 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 按“跟随系统 → 浅色 → 深色”循环切换主题。
+    /// 从托盘或其他实例请求恢复并激活主界面。
     /// </summary>
-    private void CycleTheme()
+    private void ShowFromTray()
     {
-        (ThemeVariant next, string label) = _themeLabel.Value switch
+        Show();
+        if (WindowState == WindowState.Minimized)
+            Restore();
+        Activate();
+    }
+
+    /// <summary>
+    /// 用户从托盘选择退出：不再最小化到托盘，直接关闭主界面结束程序。
+    /// </summary>
+    private void ExitApplication()
+    {
+        _exiting = true;
+        Close();
+    }
+
+    /// <summary>
+    /// 显示系统通知并记住定位目标。
+    /// </summary>
+    /// <param name="notification">待显示的通知。</param>
+    private void OnNotified(DesktopNotification notification)
+    {
+        _lastNotification = notification;
+        _tray?.ShowNotification(notification.Title, notification.Text);
+    }
+
+    /// <summary>
+    /// 点击通知后显示主界面，打开对应频道并定位到消息。
+    /// </summary>
+    private void OpenLastNotification()
+    {
+        if (_lastNotification is not { } target)
+            return;
+        ShowFromTray();
+        Navigate(target.SubscriptionId, target.ChannelId, target.MessageId);
+    }
+
+    /// <summary>
+    /// 切换到指定订阅或频道并重新启用全部标签；指定消息时滚动并高亮该消息。
+    /// </summary>
+    /// <param name="subscriptionId">本地订阅标识。</param>
+    /// <param name="channelId">频道标识；为空表示整个订阅。</param>
+    /// <param name="messageId">消息标识；为空表示不定位单条消息。</param>
+    private void Navigate(string subscriptionId, string? channelId, string? messageId)
+    {
+        int index = _entries.FindIndex(entry => entry.Key == $"{subscriptionId}/{channelId}");
+        if (index < 0)
+            index = _entries.FindIndex(entry => entry.Key == subscriptionId);
+        if (index < 0)
+            return;
+        _refreshing = true;
+        try
         {
-            "主题：跟随系统" => (ThemeVariant.Light, "主题：浅色"),
-            "主题：浅色" => (ThemeVariant.Dark, "主题：深色"),
-            _ => (ThemeVariant.System, "主题：跟随系统"),
-        };
-        Application.Current.SetThemeMode(next);
-        _themeLabel.Value = label;
+            _navigation.SelectedIndex = index;
+        }
+        finally
+        {
+            _refreshing = false;
+        }
+        _selected = _entries[index];
+        _heading.Value = _selected.Label.Trim();
+        _subscriptionSelected.Value = true;
+        BuildFilters(true);
+        LoadMessages();
+        int message = Array.FindIndex(_visible, item => item.Message.Id == messageId);
+        if (message < 0)
+            return;
+        _messages.ScrollIntoView(message);
+        _highlighting = true;
+        try
+        {
+            _messages.SelectedIndex = message;
+        }
+        finally
+        {
+            _highlighting = false;
+        }
+    }
+
+    /// <summary>
+    /// 编辑当前订阅的系统通知设置，保存后立即生效。
+    /// </summary>
+    private async void EditNotifications()
+    {
+        if (_selected.SubscriptionId is not string id)
+            return;
+        LocalSubscription subscription = _state
+            .Store.GetSubscriptions()
+            .Single(item => item.Id == id);
+        var editor = new NotificationEditor();
+        editor.Load(subscription.Info, subscription.NotifyEnabled, subscription.NotifyTags);
+        var status = new ObservableValue<string>("");
+        var dialog = new Window()
+            .Title(L.T($"通知 · {subscription.Name}", $"Notifications · {subscription.Name}"))
+            .Fixed(420, 300);
+        var save = new Button()
+            .Content(L.T("保存", "Save"))
+            .OnClick(() =>
+            {
+                try
+                {
+                    _state.UpdateNotification(id, editor.Enabled.Value, editor.Tags);
+                    dialog.Close();
+                }
+                catch (Exception exception)
+                    when (exception
+                            is ArgumentException
+                                or InvalidOperationException
+                                or Microsoft.Data.Sqlite.SqliteException
+                    )
+                {
+                    status.Value = exception.Message;
+                }
+            });
+        dialog.Content(
+            ThemedSurface(
+                new DockPanel()
+                    .Margin(24)
+                    .Children(
+                        new StackPanel()
+                            .Horizontal()
+                            .Spacing(8)
+                            .Right()
+                            .DockBottom()
+                            .Children(
+                                new Button().Content(L.T("取消", "Cancel")).OnClick(dialog.Close),
+                                save
+                            ),
+                        new TextBlock()
+                            .BindText(status)
+                            .FontSize(ThemeFontSize.Small)
+                            .TextWrapping(TextWrapping.Wrap)
+                            .DockBottom(),
+                        new ScrollViewer()
+                            .NoHorizontalScroll()
+                            .AutoVerticalScroll()
+                            .Content(editor.View)
+                    )
+            )
+        );
+        await dialog.ShowDialogAsync(this);
     }
 
     /// <summary>
@@ -330,7 +579,10 @@ internal sealed class MainWindow : Window
     {
         if (directoryChanged)
         {
-            var entries = new List<NavigationEntry> { new("overview", "总览", null, null) };
+            var entries = new List<NavigationEntry>
+            {
+                new("overview", L.T("总览", "Overview"), null, null),
+            };
             foreach (LocalSubscription subscription in _state.Store.GetSubscriptions())
             {
                 entries.Add(new(subscription.Id, subscription.Name, subscription.Id, null));
@@ -355,7 +607,9 @@ internal sealed class MainWindow : Window
                     entries.FindIndex(entry => entry.Key == _selected.Key)
                 );
                 _selected = entries[_navigation.SelectedIndex];
-                _heading.Value = _selected.Label;
+                _heading.Value = _selected.Label.Trim();
+                _subscriptionSelected.Value = _selected.SubscriptionId is not null;
+                _entries = entries;
             }
             finally
             {
@@ -386,7 +640,7 @@ internal sealed class MainWindow : Window
             subscriptions = subscriptions.Where(item => item.Id == _selected.SubscriptionId);
         var tags = subscriptions
             .SelectMany(item => item.Info.Tags.Select(tag => (tag.Id, tag.Name)))
-            .Append((Id: MessageLimits.UncategorizedTagId, Name: "未分类"))
+            .Append((Id: MessageLimits.UncategorizedTagId, Name: L.T("未分类", "Uncategorized")))
             .DistinctBy(tag => tag.Id)
             .ToArray();
         foreach ((string id, string name) in tags)
@@ -434,6 +688,7 @@ internal sealed class MainWindow : Window
             item => item.Message.Content,
             item => $"{item.StationId}/{item.Message.Id}"
         );
+        _visible = visible;
         _visibleCount = visible.Length;
         UpdateStatus();
     }
@@ -447,14 +702,14 @@ internal sealed class MainWindow : Window
             ? _state.ConnectionStates.GetValueOrDefault(
                 id,
                 _state.Store.GetSubscriptions().Single(item => item.Id == id).IsRevoked
-                    ? "已失效"
-                    : "等待连接"
+                    ? L.T("已失效", "Revoked")
+                    : L.T("等待连接", "Waiting")
             )
             : string.Join(" / ", _state.ConnectionStates.Values.Distinct());
         _status.Value =
             _visibleCount == 0
-                ? $"暂无消息   {connection}"
-                : $"{_visibleCount} 条消息   {connection}";
+                ? $"{L.T("暂无消息", "No messages")}   {connection}"
+                : $"{L.T($"{_visibleCount} 条消息", $"{_visibleCount} messages")}   {connection}";
     }
 
     /// <summary>
@@ -464,13 +719,20 @@ internal sealed class MainWindow : Window
     {
         var linkValue = new ObservableValue<string>("");
         var name = new ObservableValue<string>("");
-        var status = new ObservableValue<string>("粘贴管理员签发的订阅链接");
+        var status = new ObservableValue<string>(
+            L.T(
+                "粘贴管理员签发的订阅链接",
+                "Paste the subscription link issued by the administrator"
+            )
+        );
         var busy = new ObservableValue<bool>(false);
+        var previewed = new ObservableValue<bool>(false);
         SubscriptionLink? link = null;
         SubscriptionInfo? info = null;
+        var notification = new NotificationEditor();
         var detail = new TextBlock().TextWrapping(TextWrapping.Wrap);
-        var confirm = new Button().Content("添加").IsEnabled(false);
-        var dialog = new Window().Title("添加订阅").Fixed(520, 460);
+        var confirm = new Button().Content(L.T("添加", "Add")).IsEnabled(false);
+        var dialog = new Window().Title(L.T("添加订阅", "Add subscription")).Fixed(560, 620);
         using var cancellation = new CancellationTokenSource();
         dialog.OnClosed(() => cancellation.Cancel());
         confirm.OnClick(() =>
@@ -479,7 +741,7 @@ internal sealed class MainWindow : Window
                 return;
             try
             {
-                _state.Add(link, info, name.Value);
+                _state.Add(link, info, name.Value, notification.Enabled.Value, notification.Tags);
                 dialog.Close();
             }
             catch (Exception exception)
@@ -494,24 +756,33 @@ internal sealed class MainWindow : Window
             }
         });
         var preview = new Button()
-            .Content("预览")
+            .Content(L.T("预览", "Preview"))
             .Bind(UIElement.IsEnabledProperty, busy, value => !value)
             .OnClick(async () =>
             {
                 busy.Value = true;
                 confirm.IsEnabled = false;
+                previewed.Value = false;
                 try
                 {
                     link = SubscriptionLink.Parse(linkValue.Value);
                     using var client = new StationClient(link);
                     info = await client.GetInfoAsync(cancellation.Token);
                     name.Value = info.Name;
+                    string tags = string.Join(", ", info.Tags.Select(item => item.Name));
+                    if (info.IncludesUncategorized)
+                        tags += (tags.Length == 0 ? "" : ", ") + L.T("未分类", "Uncategorized");
                     detail.Text =
-                        $"频道：{string.Join(", ", info.Channels.Select(item => item.Name))}\n标签：{string.Join(", ", info.Tags.Select(item => item.Name))}{(info.IncludesUncategorized ? "，未分类" : "")}";
+                        $"{L.T("频道", "Channels")}: {string.Join(", ", info.Channels.Select(item => item.Name))}\n{L.T("标签", "Tags")}: {tags}";
+                    notification.Load(info, false, null);
                     status.Value =
                         link.BaseUri.Scheme == "http"
-                            ? "连接未加密，请仅在可信网络使用"
-                            : "确认后开始同步";
+                            ? L.T(
+                                "连接未加密，请仅在可信网络使用",
+                                "Connection is not encrypted; use only on trusted networks"
+                            )
+                            : L.T("确认后开始同步", "Messages sync after confirmation");
+                    previewed.Value = true;
                     confirm.IsEnabled = true;
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -524,7 +795,7 @@ internal sealed class MainWindow : Window
                                 or OperationCanceledException
                     )
                 {
-                    status.Value = $"预览失败：{exception.Message}";
+                    status.Value = $"{L.T("预览失败", "Preview failed")}: {exception.Message}";
                 }
                 finally
                 {
@@ -535,10 +806,10 @@ internal sealed class MainWindow : Window
             ThemedSurface(
                 new StackPanel()
                     .Vertical()
-                    .Spacing(14)
+                    .Spacing(12)
                     .Margin(24)
                     .Children(
-                        new TextBlock().Text("订阅链接"),
+                        new TextBlock().Text(L.T("订阅链接", "Subscription link")),
                         new TextBox()
                             .BindText(linkValue)
                             .Bind(UIElement.IsEnabledProperty, busy, value => !value)
@@ -547,12 +818,18 @@ internal sealed class MainWindow : Window
                                 confirm.IsEnabled = false;
                             }),
                         preview,
-                        new TextBlock().Text("订阅名称"),
+                        new TextBlock().Text(L.T("订阅名称", "Subscription name")),
                         new TextBox().BindText(name),
-                        new ScrollViewer().Height(100).Content(detail),
+                        new ScrollViewer().Height(80).Content(detail),
+                        new ScrollViewer()
+                            .Height(130)
+                            .NoHorizontalScroll()
+                            .AutoVerticalScroll()
+                            .BindIsVisible(previewed)
+                            .Content(notification.View),
                         new TextBlock()
                             .BindText(status)
-                            .FontSize(12)
+                            .FontSize(ThemeFontSize.Small)
                             .TextWrapping(TextWrapping.Wrap),
                         confirm
                     )
