@@ -136,7 +136,7 @@ internal static class SettingsWindow
         fontSize.OnSelectionChanged(_ => PreviewFonts());
         ShowFonts("");
 
-        var dialog = new Window().Title(L.T("设置", "Settings")).Fixed(480, 660);
+        var dialog = new Window().Fixed(480, 660 + WindowChrome.DialogTitleBarHeight);
         var save = new Button()
             .Content(L.T("保存", "Save"))
             .OnClick(() =>
@@ -182,49 +182,44 @@ internal static class SettingsWindow
                 }
             });
         dialog.Content(
-            new Border()
-                .WithTheme((value, border) => border.Background(value.Palette.WindowBackground))
-                .Child(
-                    new StackPanel()
-                        .Vertical()
-                        .Spacing(12)
-                        .Margin(24)
-                        .Children(
-                            Row(L.T("主题", "Theme"), theme),
-                            Row(L.T("语言", "Language"), language),
-                            Row(
-                                L.T("字体", "Font"),
-                                new StackPanel()
-                                    .Vertical()
-                                    .Spacing(6)
-                                    .Children(fontFilter, fontList)
-                            ),
-                            Row(L.T("字号", "Font size"), fontSize),
-                            Row(L.T("关闭主界面时", "On close"), close),
-                            Row(L.T("本地保留", "Keep messages"), days),
-                            new CheckBox()
-                                .Content(L.T("开机启动", "Launch at startup"))
-                                .BindIsChecked(launch),
-                            new CheckBox()
-                                .Content(L.T("开机启动时显示主界面", "Show window at startup"))
-                                .BindIsChecked(showOnStartup)
-                                .Bind(UIElement.IsEnabledProperty, launch, (bool value) => value),
-                            new TextBlock()
-                                .BindText(status)
-                                .ThemedFontSize(ThemeFontSize.Small)
-                                .TextWrapping(TextWrapping.Wrap),
-                            new StackPanel()
-                                .Horizontal()
-                                .Spacing(8)
-                                .Right()
-                                .Children(
-                                    new Button()
-                                        .Content(L.T("取消", "Cancel"))
-                                        .OnClick(dialog.Close),
-                                    save
-                                )
-                        )
-                )
+            WindowChrome.Dialog(
+                dialog,
+                L.T("设置", "Settings"),
+                new StackPanel()
+                    .Vertical()
+                    .Spacing(12)
+                    .Margin(24)
+                    .Children(
+                        Row(L.T("主题", "Theme"), theme),
+                        Row(L.T("语言", "Language"), language),
+                        Row(
+                            L.T("字体", "Font"),
+                            new StackPanel().Vertical().Spacing(6).Children(fontFilter, fontList)
+                        ),
+                        Row(L.T("字号", "Font size"), fontSize),
+                        Row(L.T("关闭主界面时", "On close"), close),
+                        Row(L.T("本地保留", "Keep messages"), days),
+                        new CheckBox()
+                            .Content(L.T("开机启动", "Launch at startup"))
+                            .BindIsChecked(launch),
+                        new CheckBox()
+                            .Content(L.T("开机启动时显示主界面", "Show window at startup"))
+                            .BindIsChecked(showOnStartup)
+                            .Bind(UIElement.IsEnabledProperty, launch, (bool value) => value),
+                        new TextBlock()
+                            .BindText(status)
+                            .ThemedFontSize(ThemeFontSize.Small)
+                            .TextWrapping(TextWrapping.Wrap),
+                        new StackPanel()
+                            .Horizontal()
+                            .Spacing(8)
+                            .Right()
+                            .Children(
+                                new Button().Content(L.T("取消", "Cancel")).OnClick(dialog.Close),
+                                save
+                            )
+                    )
+            )
         );
         await dialog.ShowDialogAsync(owner);
         if (!saved)

@@ -309,7 +309,6 @@ internal sealed class MainWindow : Window
         var sidebarPanel = new DockPanel().Children(
             new Border()
                 .Height(BarHeight)
-                .Padding(new Thickness(16, 0, 16, 0))
                 .WithTheme(
                     (theme, border) =>
                         border
@@ -318,11 +317,14 @@ internal sealed class MainWindow : Window
                 )
                 .DockTop()
                 .Child(
-                    new TextBlock()
-                        .Text(L.T("消息盒子", "Message Box"))
-                        .ThemedFontSize(ThemeFontSize.Large)
-                        .Bold()
-                        .CenterVertical()
+                    new Grid()
+                        .Padding(new Thickness(16, 0, 16, 0))
+                        .Children(
+                            WindowChrome
+                                .TitleText(L.T("消息盒子", "Message Box"))
+                                .ThemedFontSize(ThemeFontSize.Large)
+                                .Bold()
+                        )
                 ),
             new Border()
                 .Padding(new Thickness(8))
@@ -350,7 +352,6 @@ internal sealed class MainWindow : Window
             .Child(sidebarPanel);
         var header = new Border()
             .Height(BarHeight)
-            .Padding(new Thickness(16, 0, 12, 0))
             .WithTheme(
                 (theme, border) =>
                     border
@@ -360,21 +361,28 @@ internal sealed class MainWindow : Window
             .DockTop()
             .Child(
                 new Grid()
-                    .Columns("auto,*,auto")
+                    .Columns("auto,*,auto,auto")
                     .Spacing(12)
+                    .Padding(new Thickness(16, 0, 0, 0))
                     .Children(
-                        new TextBlock()
+                        WindowChrome
+                            .TitleText("")
                             .BindText(_heading)
                             .ThemedFontSize(ThemeFontSize.Large)
-                            .Bold()
-                            .CenterVertical(),
-                        MessageRenderer.MutedText("").BindText(_status).Column(1).CenterVertical(),
+                            .Bold(),
+                        MessageRenderer
+                            .MutedText("")
+                            .BindText(_status)
+                            .Column(1)
+                            .CenterVertical()
+                            .IsHitTestVisible(false),
                         new Button()
                             .Content(L.T("🔔 通知", "🔔 Notifications"))
                             .BindIsVisible(_subscriptionSelected)
                             .Column(2)
                             .CenterVertical()
-                            .OnClick(EditNotifications)
+                            .OnClick(EditNotifications),
+                        WindowChrome.CaptionButtons(this, resizable: true).Column(3)
                     )
             );
         var footer = new Border()
@@ -389,6 +397,7 @@ internal sealed class MainWindow : Window
             .DockBottom()
             .Child(_filters);
         this.Title(L.T("消息盒子", "Message Box"))
+            .ExtendClientAreaTitleBarHeight(BarHeight)
             .Content(
                 ThemedSurface(
                     new Grid()
@@ -497,9 +506,8 @@ internal sealed class MainWindow : Window
         var editor = new NotificationEditor();
         editor.Load(subscription.Info, subscription.NotifyEnabled, subscription.NotifyTags);
         var status = new ObservableValue<string>("");
-        var dialog = new Window()
-            .Title(L.T($"通知 · {subscription.Name}", $"Notifications · {subscription.Name}"))
-            .Fixed(420, 300);
+        var title = L.T($"通知 · {subscription.Name}", $"Notifications · {subscription.Name}");
+        var dialog = new Window().Fixed(420, 300 + WindowChrome.DialogTitleBarHeight);
         var save = new Button()
             .Content(L.T("保存", "Save"))
             .OnClick(() =>
@@ -520,7 +528,9 @@ internal sealed class MainWindow : Window
                 }
             });
         dialog.Content(
-            ThemedSurface(
+            WindowChrome.Dialog(
+                dialog,
+                title,
                 new DockPanel()
                     .Margin(24)
                     .Children(
@@ -961,7 +971,8 @@ internal sealed class MainWindow : Window
         var notification = new NotificationEditor();
         var detail = new TextBlock().TextWrapping(TextWrapping.Wrap);
         var confirm = new Button().Content(L.T("添加", "Add")).IsEnabled(false);
-        var dialog = new Window().Title(L.T("添加订阅", "Add subscription")).Fixed(560, 620);
+        var title = L.T("添加订阅", "Add subscription");
+        var dialog = new Window().Fixed(560, 620 + WindowChrome.DialogTitleBarHeight);
         using var cancellation = new CancellationTokenSource();
         dialog.OnClosed(() => cancellation.Cancel());
         confirm.OnClick(() =>
@@ -1032,7 +1043,9 @@ internal sealed class MainWindow : Window
                 }
             });
         dialog.Content(
-            ThemedSurface(
+            WindowChrome.Dialog(
+                dialog,
+                title,
                 new StackPanel()
                     .Vertical()
                     .Spacing(12)
