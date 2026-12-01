@@ -12,13 +12,13 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.TypeInfoResolverChain.Insert(0, ProtocolJsonContext.Default);
 });
 
-string apiToken = builder.Configuration["MessageBox:ApiToken"]
-    ?? Environment.GetEnvironmentVariable("MESSAGEBOX_API_TOKEN")
+string apiToken = Environment.GetEnvironmentVariable("MESSAGEBOX_API_TOKEN")
+    ?? builder.Configuration["MessageBox:ApiToken"]
     ?? throw new InvalidOperationException(
         "启动消息站前必须配置 MessageBox:ApiToken 或 MESSAGEBOX_API_TOKEN。"
     );
-string adminToken = builder.Configuration["MessageBox:AdminToken"]
-    ?? Environment.GetEnvironmentVariable("MESSAGEBOX_ADMIN_TOKEN")
+string adminToken = Environment.GetEnvironmentVariable("MESSAGEBOX_ADMIN_TOKEN")
+    ?? builder.Configuration["MessageBox:AdminToken"]
     ?? throw new InvalidOperationException(
         "启动管理网页前必须配置 MessageBox:AdminToken 或 MESSAGEBOX_ADMIN_TOKEN。"
     );
@@ -27,9 +27,10 @@ if (string.IsNullOrWhiteSpace(apiToken) || string.IsNullOrWhiteSpace(adminToken)
     throw new InvalidOperationException("消息站 API 令牌和管理员令牌不能为空。");
 }
 
-string databasePath = builder.Configuration["MessageBox:DatabasePath"]
-    ?? Environment.GetEnvironmentVariable("MESSAGEBOX_DB_PATH")
+string databasePath = Environment.GetEnvironmentVariable("MESSAGEBOX_DB_PATH")
+    ?? builder.Configuration["MessageBox:DatabasePath"]
     ?? Path.Combine(AppContext.BaseDirectory, "messagebox.db");
+databasePath = Path.GetFullPath(databasePath, builder.Environment.ContentRootPath);
 var messageStore = new MessageStore(databasePath);
 var stationStore = new StationStore(databasePath);
 stationStore.EnsureBootstrapPublisher(apiToken);

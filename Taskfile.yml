@@ -1,0 +1,49 @@
+version: '3'
+
+tasks:
+  default:
+    desc: 列出开发命令
+    cmds:
+      - task --list
+
+  server:
+    desc: 启动开发消息站（http://localhost:5278/admin）
+    cmds:
+      - dotnet run --project "src\MessageBox.Server\MessageBox.Server.csproj" --launch-profile http
+
+  server:watch:
+    desc: 启动消息站并监视代码变更
+    cmds:
+      - dotnet watch --project "src\MessageBox.Server\MessageBox.Server.csproj" run --launch-profile http
+
+  desktop:
+    desc: 启动 Windows 桌面客户端
+    cmds:
+      - dotnet run --project "src\MessageBox.Desktop\MessageBox.Desktop.csproj"
+
+  build:
+    desc: 构建解决方案
+    cmds:
+      - dotnet build MessageBox.slnx -c Release
+
+  test:
+    desc: 运行核心测试
+    cmds:
+      - dotnet test "tests\MessageBox.Core.Tests\MessageBox.Core.Tests.csproj" -c Release
+
+  format:
+    desc: 使用 CSharpier 格式化
+    cmds:
+      - csharpier format .
+
+  check:
+    desc: 检查代码格式
+    cmds:
+      - csharpier check .
+
+  verify:
+    desc: 依次运行格式检查、构建和测试
+    cmds:
+      - task: check
+      - task: build
+      - task: test
