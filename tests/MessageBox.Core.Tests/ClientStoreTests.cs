@@ -340,6 +340,52 @@ public sealed class ClientStoreTests
     }
 
     /// <summary>
+    /// 验证通知摘要：Markdown 去标记并合并空白，卡片取首个标题或文本，超长截断，无文本时使用占位。
+    /// </summary>
+    [Fact]
+    public void NotificationRules_SummarizeContent()
+    {
+        Assert.Equal(
+            "构建 成功 完成",
+            NotificationRules.Summarize(new() { Content = "# 构建\n\n**成功**   `完成`" }, "占位")
+        );
+        Assert.Equal(
+            "部署完成",
+            NotificationRules.Summarize(
+                new()
+                {
+                    ContentType = MessageContentTypes.Card,
+                    Content =
+                        """[{"type":"card","modules":[{"type":"divider"},{"type":"header","text":{"type":"plain-text","content":"部署完成"}}]}]""",
+                },
+                "占位"
+            )
+        );
+        Assert.Equal(
+            "main 通过",
+            NotificationRules.Summarize(
+                new()
+                {
+                    ContentType = MessageContentTypes.Card,
+                    Content =
+                        """[{"type":"card","modules":[{"type":"section","text":{"type":"kmarkdown","content":"**main** 通过"}}]}]""",
+                },
+                "占位"
+            )
+        );
+        Assert.Equal(
+            "占位",
+            NotificationRules.Summarize(
+                new() { ContentType = MessageContentTypes.Card, Content = "not json" },
+                "占位"
+            )
+        );
+        Assert.Equal("占位", NotificationRules.Summarize(new() { Content = "# **" }, "占位"));
+        Assert.Equal("abcd…", NotificationRules.Summarize(new() { Content = "abcdefgh" }, "", 5));
+        Assert.Equal("abcde", NotificationRules.Summarize(new() { Content = "abcde" }, "", 5));
+    }
+
+    /// <summary>
     /// 验证同站同消息只登记一次，不同站相同标识独立，超出容量后最早的记录被淘汰。
     /// </summary>
     [Fact]

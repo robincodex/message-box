@@ -38,7 +38,7 @@ public sealed record ClientSettings
     /// <summary>
     /// 获取界面基础字号。
     /// </summary>
-    public double FontSize { get; init; } = 13;
+    public double FontSize { get; init; } = 12;
 
     /// <summary>
     /// 获取关闭主界面时的行为，默认最小化到托盘。

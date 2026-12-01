@@ -1,3 +1,5 @@
+using System.Text;
+using MessageBox.Core.Cards;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Validation;
 
@@ -18,6 +20,70 @@ public static class NotificationRules
         message.Tags.Count == 0
             ? tags.Contains(MessageLimits.UncategorizedTagId)
             : message.Tags.Any(tags.Contains);
+
+    /// <summary>
+    /// 生成通知正文的单行摘要：卡片取首个标题或文本，Markdown 去掉常见标记；不可解析时返回占位文本。
+    /// </summary>
+    /// <param name="message">收到的消息。</param>
+    /// <param name="fallback">无法提取文本时显示的占位文本。</param>
+    /// <param name="maxLength">摘要最大字符数，超出部分以省略号结尾。</param>
+    /// <returns>可直接显示的纯文本摘要。</returns>
+    public static string Summarize(MessageEnvelope message, string fallback, int maxLength = 120)
+    {
+        string text = message.ContentType switch
+        {
+            MessageContentTypes.Card => CardSummary(message.Content),
+            _ => message.Content,
+        };
+        var builder = new StringBuilder(Math.Min(text.Length, maxLength + 1));
+        bool space = false;
+        foreach (char c in text)
+        {
+            if (char.IsWhiteSpace(c))
+            {
+                space = builder.Length != 0;
+                continue;
+            }
+            if (c is '#' or '*' or '_' or '`' or '>' or '~')
+                continue;
+            if (space)
+                builder.Append(' ');
+            space = false;
+            builder.Append(c);
+            if (builder.Length > maxLength)
+                break;
+        }
+        if (builder.Length == 0)
+            return fallback;
+        return builder.Length > maxLength
+            ? $"{builder.ToString(0, maxLength - 1)}…"
+            : builder.ToString();
+    }
+
+    /// <summary>
+    /// 提取卡片中首个可读文本，格式错误时返回空字符串。
+    /// </summary>
+    /// <param name="json">卡片 JSON。</param>
+    /// <returns>首个标题或文本。</returns>
+    private static string CardSummary(string json)
+    {
+        if (!CardParser.TryParse(json, out CardMessage? card, out _) || card is null)
+            return "";
+        foreach (CardModule module in card.Cards.SelectMany(item => item.Modules))
+        {
+            switch (module)
+            {
+                case HeaderModule header when header.Text.Length != 0:
+                    return header.Text;
+                case SectionModule { Text: PlainText plain } when plain.Content.Length != 0:
+                    return plain.Content;
+                case SectionModule { Text: MarkdownText markdown }
+                    when markdown.Content.Length != 0:
+                    return markdown.Content;
+            }
+        }
+        return "";
+    }
 }
 
 /// <summary>
