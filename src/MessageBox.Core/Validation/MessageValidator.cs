@@ -1,4 +1,5 @@
 using System.Text;
+using MessageBox.Core.Cards;
 using MessageBox.Core.Protocol;
 
 namespace MessageBox.Core.Validation;
@@ -19,11 +20,11 @@ public static class MessageValidator
         ArgumentNullException.ThrowIfNull(request);
         ValidateIdentifier(request.ChannelId, "channelId");
 
-        if (request.ContentType != MessageContentTypes.Markdown)
+        if (request.ContentType is not (MessageContentTypes.Markdown or MessageContentTypes.Card))
         {
             throw new MessageValidationException(
                 "unsupported_content_type",
-                "目前仅支持 Markdown 格式消息。"
+                "目前仅支持 markdown 和 card 格式消息。"
             );
         }
 
@@ -39,6 +40,18 @@ public static class MessageValidator
                 "message_too_large",
                 "Message content exceeds the 128 KiB limit."
             );
+        }
+
+        if (request.ContentType == MessageContentTypes.Card)
+        {
+            try
+            {
+                CardParser.Parse(request.Content);
+            }
+            catch (CardFormatException exception)
+            {
+                throw new MessageValidationException("invalid_card", exception.Message);
+            }
         }
 
         var tags = request.Tags

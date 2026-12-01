@@ -95,18 +95,64 @@ public sealed class MessageValidatorTests
     }
 
     /// <summary>
-    /// 验证首版协议接受 Markdown，并拒绝不支持的内容格式。
+    /// 验证协议拒绝 markdown 和 card 以外的内容格式。
     /// </summary>
     [Fact]
     public void Validate_RejectsUnsupportedContentType()
     {
         var exception = Assert.Throws<MessageValidationException>(() =>
             MessageValidator.Validate(
-                new PublishMessageRequest { ChannelId = "alerts", ContentType = "card" }
+                new PublishMessageRequest { ChannelId = "alerts", ContentType = "html" }
             )
         );
 
         Assert.Equal("unsupported_content_type", exception.Code);
+    }
+
+    /// <summary>
+    /// 验证卡片正文不合法时以 invalid_card 拒绝，并包含出错位置。
+    /// </summary>
+    [Fact]
+    public void Validate_RejectsMalformedCardWithInvalidCardCode()
+    {
+        var exception = Assert.Throws<MessageValidationException>(() =>
+            MessageValidator.Validate(
+                new PublishMessageRequest
+                {
+                    ChannelId = "alerts",
+                    ContentType = "card",
+                    Content =
+                        """[{"type":"card","modules":[{"type":"image-group","elements":[{"type":"image","src":"file:///c:/a.png"}]}]}]""",
+                }
+            )
+        );
+
+        Assert.Equal("invalid_card", exception.Code);
+        Assert.Equal(
+            "[0].modules[0].elements[0].src 必须为 http 或 https 地址。",
+            exception.Message
+        );
+    }
+
+    /// <summary>
+    /// 验证合法卡片正文原样通过校验。
+    /// </summary>
+    [Fact]
+    public void Validate_AcceptsWellFormedCard()
+    {
+        const string content = """[{"type":"card","modules":[{"type":"divider"}]}]""";
+
+        var normalized = MessageValidator.Validate(
+            new PublishMessageRequest
+            {
+                ChannelId = "alerts",
+                ContentType = "card",
+                Content = content,
+            }
+        );
+
+        Assert.Equal("card", normalized.ContentType);
+        Assert.Equal(content, normalized.Content);
     }
 
     /// <summary>

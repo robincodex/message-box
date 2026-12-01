@@ -9,6 +9,11 @@ public static class MessageContentTypes
     /// 获取 Markdown 内容格式标识。
     /// </summary>
     public const string Markdown = "markdown";
+
+    /// <summary>
+    /// 获取卡片内容格式标识，正文为卡片 JSON 数组。
+    /// </summary>
+    public const string Card = "card";
 }
 
 /// <summary>
