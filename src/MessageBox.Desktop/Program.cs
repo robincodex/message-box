@@ -31,23 +31,12 @@ try
     L.Initialize(settings.Language);
     bool startHidden =
         args.Contains(StartupRegistration.BackgroundArgument) && !settings.ShowWindowOnStartup;
-    double size = settings.FontSize;
     Application
         .Create()
         .UseWin32()
         .UseDirect2D()
         .UseTheme(SettingsWindow.ThemeVariantOf(settings.Theme))
-        .UseMetrics(
-            ThemeMetrics.Default with
-            {
-                FontFamily = settings.FontFamily,
-                FontSize = size,
-                FontSizeSmall = size - 1,
-                FontSizeMedium = size + 2,
-                FontSizeLarge = size + 4,
-                FontSizeExtraLarge = size + 8,
-            }
-        )
+        .UseMetrics(ThemeFonts.MetricsOf(settings))
         .BuildMainWindow(() => new MainWindow(state, startHidden, activation))
         .Run();
 }

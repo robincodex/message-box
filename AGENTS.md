@@ -42,6 +42,9 @@ Dapper 的裁剪警告是已知的（实际使用 Dapper.AOT 拦截器）；新�
 - 构建保持 0 警告。
 - 桌面端界面文本使用 `L.T("中文", "English")`；语言在启动时确定，切换后重启生效。
   程序启用了 InvariantGlobalization，不要依赖 `CultureInfo.CurrentUICulture`。
+- 桌面端字号用 `ThemedFontSize(...)`（MessageBox.Rendering），不要写死数值或用一次性的 `FontSize(ThemeFontSize)`，
+  否则运行时修改字号不会生效；运行时替换字体由 `ThemeFonts.Apply` 完成。
+- Debug 构建关闭主界面直接退出，不驻留托盘。
 - 桌面端只支持 Windows；Win32 调用使用 `LibraryImport`，保持 AOT 兼容，JSON 使用源生成上下文。
 - MewUI 使用 fluent C# 标记，不使用 XAML；`OnBuild` 中的代码可能被重复执行。
 - 服务端行为变更要同步更新 `docs/protocol.md`；消息格式变更同步更新 `docs/message-format.md`。

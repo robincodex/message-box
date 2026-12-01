@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using MessageBox.Core.Client;
+using MessageBox.Rendering;
 
 namespace MessageBox.Desktop;
 
@@ -12,23 +13,17 @@ namespace MessageBox.Desktop;
 internal static class SettingsWindow
 {
     /// <summary>
-    /// 获取可选字体，第一个空值表示系统默认字体。
+    /// 本机字体族名称，首次打开设置时枚举并缓存。
     /// </summary>
-    private static readonly string[] Fonts =
-    [
-        "",
-        "Microsoft YaHei UI",
-        "DengXian",
-        "SimSun",
-        "Segoe UI",
-        "Arial",
-        "Consolas",
-    ];
+    private static readonly Lazy<IReadOnlyList<string>> InstalledFonts = new(SystemFonts.Enumerate);
 
     /// <summary>
-    /// 获取可选字号。
+    /// 获取可选字号，与偏好校验允许的范围一致。
     /// </summary>
-    private static readonly double[] FontSizes = [11, 12, 13, 14, 15, 16, 18];
+    private static readonly double[] FontSizes =
+    [
+        .. Enumerable.Range(10, 15).Select(size => (double)size),
+    ];
 
     /// <summary>
     /// 获取可选的本地保留天数。
@@ -49,7 +44,7 @@ internal static class SettingsWindow
         };
 
     /// <summary>
-    /// 以模态方式显示设置；保存后主题、开机启动、关闭行为和保留期限立即生效，语言和字体重启后生效。
+    /// 以模态方式显示设置；字体和字号选择后立即预览，未保存关闭时恢复；语言重启后生效，其余设置保存后立即生效。
     /// </summary>
     /// <param name="owner">所属窗口。</param>
     /// <param name="state">应用状态。</param>
@@ -57,9 +52,9 @@ internal static class SettingsWindow
     public static async Task ShowAsync(Window owner, DesktopState state)
     {
         ClientSettings current = state.Settings;
-        string[] fonts = Fonts.Contains(current.FontFamily)
-            ? Fonts
-            : [.. Fonts, current.FontFamily];
+        List<string> fonts = ["", .. InstalledFonts.Value];
+        if (!fonts.Contains(current.FontFamily, StringComparer.OrdinalIgnoreCase))
+            fonts.Insert(1, current.FontFamily);
         double[] sizes = FontSizes.Contains(current.FontSize)
             ? FontSizes
             : [.. FontSizes.Append(current.FontSize).Order()];
@@ -75,10 +70,12 @@ internal static class SettingsWindow
             [L.T("跟随系统", "System"), "简体中文", "English"],
             ClientSettings.Languages.ToList().IndexOf(current.Language)
         );
-        var font = Choice(
-            [.. fonts.Select(item => item.Length == 0 ? L.T("系统默认", "System default") : item)],
-            Array.IndexOf(fonts, current.FontFamily)
-        );
+        string family = current.FontFamily;
+        bool refreshingFonts = false;
+        bool fontsApplied = true;
+        bool saved = false;
+        var fontFilter = new TextBox().Placeholder(L.T("筛选字体…", "Filter fonts…"));
+        var fontList = new ListBox().Height(180);
         var fontSize = Choice(
             [
                 .. sizes.Select(item =>
@@ -98,9 +95,48 @@ internal static class SettingsWindow
         var launch = new ObservableValue<bool>(current.LaunchAtStartup);
         var showOnStartup = new ObservableValue<bool>(current.ShowWindowOnStartup);
         var status = new ObservableValue<string>(
-            L.T("语言和字体在重启后生效", "Language and font apply after restart")
+            L.T("语言在重启后生效", "Language applies after restart")
         );
-        var dialog = new Window().Title(L.T("设置", "Settings")).Fixed(460, 520);
+
+        void ShowFonts(string filter)
+        {
+            List<string> visible =
+            [
+                .. fonts.Where(item =>
+                    FontLabel(item)
+                        .Contains(filter.Trim(), StringComparison.CurrentCultureIgnoreCase)
+                ),
+            ];
+            refreshingFonts = true;
+            fontList.Items(visible, FontLabel, item => item);
+            int index = visible.FindIndex(item =>
+                string.Equals(item, family, StringComparison.OrdinalIgnoreCase)
+            );
+            fontList.SelectedIndex = index;
+            if (index >= 0)
+                fontList.ScrollIntoView(index);
+            refreshingFonts = false;
+        }
+
+        void PreviewFonts()
+        {
+            fontsApplied = ThemeFonts.Apply(family, sizes[fontSize.SelectedIndex]);
+            if (!fontsApplied)
+                status.Value = L.T("字体将在重启后生效", "Font applies after restart");
+        }
+
+        fontFilter.OnTextChanged(ShowFonts);
+        fontList.OnSelectionChanged(item =>
+        {
+            if (refreshingFonts || item is not string selected)
+                return;
+            family = selected;
+            PreviewFonts();
+        });
+        fontSize.OnSelectionChanged(_ => PreviewFonts());
+        ShowFonts("");
+
+        var dialog = new Window().Title(L.T("设置", "Settings")).Fixed(480, 660);
         var save = new Button()
             .Content(L.T("保存", "Save"))
             .OnClick(() =>
@@ -109,7 +145,7 @@ internal static class SettingsWindow
                 {
                     Theme = ClientSettings.Themes[theme.SelectedIndex],
                     Language = ClientSettings.Languages[language.SelectedIndex],
-                    FontFamily = fonts[font.SelectedIndex],
+                    FontFamily = family,
                     FontSize = sizes[fontSize.SelectedIndex],
                     CloseAction = ClientSettings.CloseActions[close.SelectedIndex],
                     RetentionDays = retention[days.SelectedIndex],
@@ -133,16 +169,15 @@ internal static class SettingsWindow
                     status.Value = exception.Message;
                     return;
                 }
+                saved = true;
                 Application.Current.SetThemeMode(ThemeVariantOf(next.Theme));
                 dialog.Close();
-                if (
-                    next.Language != current.Language
-                    || next.FontFamily != current.FontFamily
-                    || next.FontSize != current.FontSize
-                )
+                bool fontChanged =
+                    next.FontFamily != current.FontFamily || next.FontSize != current.FontSize;
+                if (next.Language != current.Language || (fontChanged && !fontsApplied))
                 {
                     owner.ShowToast(
-                        L.T("语言和字体将在重启后生效", "Language and font apply after restart")
+                        L.T("部分设置将在重启后生效", "Some settings apply after restart")
                     );
                 }
             });
@@ -157,7 +192,13 @@ internal static class SettingsWindow
                         .Children(
                             Row(L.T("主题", "Theme"), theme),
                             Row(L.T("语言", "Language"), language),
-                            Row(L.T("字体", "Font"), font),
+                            Row(
+                                L.T("字体", "Font"),
+                                new StackPanel()
+                                    .Vertical()
+                                    .Spacing(6)
+                                    .Children(fontFilter, fontList)
+                            ),
                             Row(L.T("字号", "Font size"), fontSize),
                             Row(L.T("关闭主界面时", "On close"), close),
                             Row(L.T("本地保留", "Keep messages"), days),
@@ -170,7 +211,7 @@ internal static class SettingsWindow
                                 .Bind(UIElement.IsEnabledProperty, launch, (bool value) => value),
                             new TextBlock()
                                 .BindText(status)
-                                .FontSize(ThemeFontSize.Small)
+                                .ThemedFontSize(ThemeFontSize.Small)
                                 .TextWrapping(TextWrapping.Wrap),
                             new StackPanel()
                                 .Horizontal()
@@ -186,7 +227,17 @@ internal static class SettingsWindow
                 )
         );
         await dialog.ShowDialogAsync(owner);
+        if (!saved)
+            ThemeFonts.Apply(current.FontFamily, current.FontSize);
     }
+
+    /// <summary>
+    /// 获取字体在列表中的显示名称，空字符串显示为系统默认。
+    /// </summary>
+    /// <param name="family">字体名称。</param>
+    /// <returns>显示名称。</returns>
+    private static string FontLabel(string family) =>
+        family.Length == 0 ? L.T("系统默认", "System default") : family;
 
     /// <summary>
     /// 创建选中指定项的下拉框。
@@ -206,5 +257,5 @@ internal static class SettingsWindow
     private static Grid Row(string label, FrameworkElement control) =>
         new Grid()
             .Columns("130,*")
-            .Children(new TextBlock().Text(label).CenterVertical(), control.Column(1));
+            .Children(new TextBlock().Text(label).Top().Margin(0, 6, 0, 0), control.Column(1));
 }

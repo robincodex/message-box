@@ -2,6 +2,7 @@ using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Validation;
+using MessageBox.Rendering;
 
 namespace MessageBox.Desktop;
 
@@ -51,7 +52,7 @@ internal sealed class NotificationEditor
                     .Text(
                         L.T("仅通知以下标签的实时消息：", "Notify live messages with these tags:")
                     )
-                    .FontSize(ThemeFontSize.Small),
+                    .ThemedFontSize(ThemeFontSize.Small),
                 _tagPanel.Bind(UIElement.IsEnabledProperty, Enabled, (bool value) => value)
             );
     }

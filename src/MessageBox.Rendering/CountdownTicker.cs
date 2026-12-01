@@ -27,7 +27,10 @@ internal static class CountdownTicker
     /// <returns>倒计时元素。</returns>
     public static UIElement Create(CountdownModule module)
     {
-        var text = new TextBlock().Text(Format(module, DateTimeOffset.Now)).FontSize(18).SemiBold();
+        var text = new TextBlock()
+            .Text(Format(module, DateTimeOffset.Now))
+            .ThemedFontSize(metrics => metrics.FontSize + 6)
+            .SemiBold();
         Entries.Add((new WeakReference<TextBlock>(text), module));
         if (_timer is null)
         {
@@ -42,8 +45,7 @@ internal static class CountdownTicker
             .Children(
                 text,
                 MessageRenderer.MutedText(
-                    $"截止 {module.EndTime.ToLocalTime():yyyy-MM-dd HH:mm:ss}",
-                    12
+                    $"截止 {module.EndTime.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
                 )
             );
     }

@@ -125,7 +125,7 @@ public sealed class MessageRenderer(RemoteImageLoader images)
         {
             HeaderModule header => new TextBlock()
                 .Text(header.Text)
-                .FontSize(16)
+                .ThemedFontSize(ThemeFontSize.Large)
                 .Bold()
                 .TextWrapping(TextWrapping.Wrap),
             SectionModule section => RenderSection(section),
@@ -138,7 +138,7 @@ public sealed class MessageRenderer(RemoteImageLoader images)
             ActionGroupModule actions => RenderButtons(actions.Buttons),
             FileModule file => RenderFile(file),
             CountdownModule countdown => CountdownTicker.Create(countdown),
-            _ => MutedText($"[暂不支持的模块：{module.Type}]", 12),
+            _ => MutedText($"[暂不支持的模块：{module.Type}]"),
         };
 
     /// <summary>
@@ -256,8 +256,8 @@ public sealed class MessageRenderer(RemoteImageLoader images)
             FrameworkElement child = element switch
             {
                 CardImage image => ImageBox(image, 20),
-                PlainText plain => MutedText(plain.Content, 12),
-                MarkdownText markdown => MutedText(markdown.Content, 12),
+                PlainText plain => MutedText(plain.Content),
+                MarkdownText markdown => MutedText(markdown.Content),
                 _ => new TextBlock(),
             };
             child.VerticalAlignment = VerticalAlignment.Center;
@@ -331,7 +331,10 @@ public sealed class MessageRenderer(RemoteImageLoader images)
                     .Columns("auto,*,auto")
                     .Spacing(10)
                     .Children(
-                        new TextBlock().Text("📄").FontSize(24).CenterVertical(),
+                        new TextBlock()
+                            .Text("📄")
+                            .ThemedFontSize(metrics => metrics.FontSize * 2)
+                            .CenterVertical(),
                         Placed(
                             new StackPanel()
                                 .Vertical()
@@ -340,8 +343,7 @@ public sealed class MessageRenderer(RemoteImageLoader images)
                                 .Children(
                                     new TextBlock().Text(file.Title).SemiBold(),
                                     MutedText(
-                                        file.Size is long size ? FormatSize(size) : "未知大小",
-                                        12
+                                        file.Size is long size ? FormatSize(size) : "未知大小"
                                     )
                                 ),
                             1
@@ -404,7 +406,7 @@ public sealed class MessageRenderer(RemoteImageLoader images)
             .ClipToBounds(true)
             .ToolTip(string.IsNullOrEmpty(image.Alternative) ? null : image.Alternative)
             .WithTheme((theme, border) => border.Background(theme.Palette.ControlBackground))
-            .Child(width < 40 ? new TextBlock() : MutedText("加载中…", 12).Center());
+            .Child(width < 40 ? new TextBlock() : MutedText("加载中…").Center());
 
     /// <summary>
     /// 异步加载图片并替换占位内容；按比例模式会根据像素尺寸调整高度。
@@ -424,8 +426,7 @@ public sealed class MessageRenderer(RemoteImageLoader images)
                     MutedText(
                             string.IsNullOrEmpty(image.Alternative)
                                 ? "图片加载失败"
-                                : $"图片加载失败：{image.Alternative}",
-                            12
+                                : $"图片加载失败：{image.Alternative}"
                         )
                         .Center()
                         .TextWrapping(TextWrapping.Wrap)
@@ -449,12 +450,11 @@ public sealed class MessageRenderer(RemoteImageLoader images)
     /// 创建弱化颜色的文字。
     /// </summary>
     /// <param name="text">文字内容。</param>
-    /// <param name="size">字号。</param>
     /// <returns>文字元素。</returns>
-    public static TextBlock MutedText(string text, double size) =>
+    public static TextBlock MutedText(string text) =>
         new TextBlock()
             .Text(text)
-            .FontSize(size)
+            .ThemedFontSize(ThemeFontSize.Default)
             .WithTheme(
                 (theme, block) =>
                     block.Foreground(

@@ -142,6 +142,15 @@ internal sealed class MainWindow : Window
     private bool _exiting;
 
     /// <summary>
+    /// 标识当前是否为 Debug 开发构建；开发时关闭主界面直接退出，不驻留托盘，便于反复启动调试。
+    /// </summary>
+#if DEBUG
+    private const bool IsDevelopment = true;
+#else
+    private const bool IsDevelopment = false;
+#endif
+
+    /// <summary>
     /// 标识本次运行是否已经提示过“仍在托盘运行”。
     /// </summary>
     private bool _trayHintShown;
@@ -189,7 +198,7 @@ internal sealed class MainWindow : Window
         });
         this.OnClosing(args =>
         {
-            if (_exiting || _state.Settings.CloseAction != "tray" || _tray is null)
+            if (IsDevelopment || _exiting || _state.Settings.CloseAction != "tray" || _tray is null)
                 return;
             args.Cancel = true;
             Hide();
@@ -223,7 +232,7 @@ internal sealed class MainWindow : Window
         _navigation = new ListBox();
         _filters = new WrapPanel();
         _navigation
-            .ItemHeight(34)
+            .WithTheme((theme, list) => list.ItemHeight(theme.Metrics.FontSize + 22))
             .ItemPadding(new Thickness(10, 0, 10, 0))
             .BorderThickness(0)
             .WithTheme((theme, list) => list.Background(SidebarColor(theme)))
@@ -261,11 +270,11 @@ internal sealed class MainWindow : Window
                                 .Children(
                                     new TextBlock().Register(context, "channel").SemiBold(),
                                     MessageRenderer
-                                        .MutedText("", 12)
+                                        .MutedText("")
                                         .Register(context, "time")
                                         .CenterVertical(),
                                     MessageRenderer
-                                        .MutedText("", 12)
+                                        .MutedText("")
                                         .Register(context, "tags")
                                         .CenterVertical()
                                 ),
@@ -300,7 +309,7 @@ internal sealed class MainWindow : Window
                 .Child(
                     new TextBlock()
                         .Text(L.T("消息盒子", "Message Box"))
-                        .FontSize(ThemeFontSize.Large)
+                        .ThemedFontSize(ThemeFontSize.Large)
                         .Bold()
                         .CenterVertical()
                 ),
@@ -345,14 +354,10 @@ internal sealed class MainWindow : Window
                     .Children(
                         new TextBlock()
                             .BindText(_heading)
-                            .FontSize(ThemeFontSize.Large)
+                            .ThemedFontSize(ThemeFontSize.Large)
                             .Bold()
                             .CenterVertical(),
-                        MessageRenderer
-                            .MutedText("", 12)
-                            .BindText(_status)
-                            .Column(1)
-                            .CenterVertical(),
+                        MessageRenderer.MutedText("").BindText(_status).Column(1).CenterVertical(),
                         new Button()
                             .Content(L.T("🔔 通知", "🔔 Notifications"))
                             .BindIsVisible(_subscriptionSelected)
@@ -519,7 +524,7 @@ internal sealed class MainWindow : Window
                             ),
                         new TextBlock()
                             .BindText(status)
-                            .FontSize(ThemeFontSize.Small)
+                            .ThemedFontSize(ThemeFontSize.Small)
                             .TextWrapping(TextWrapping.Wrap)
                             .DockBottom(),
                         new ScrollViewer()
@@ -893,7 +898,7 @@ internal sealed class MainWindow : Window
                             .Content(notification.View),
                         new TextBlock()
                             .BindText(status)
-                            .FontSize(ThemeFontSize.Small)
+                            .ThemedFontSize(ThemeFontSize.Small)
                             .TextWrapping(TextWrapping.Wrap),
                         confirm
                     )

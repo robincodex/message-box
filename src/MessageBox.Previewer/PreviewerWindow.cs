@@ -254,7 +254,7 @@ internal sealed class PreviewerWindow : Window
                                     .OnClick(Send)
                                     .Column(4)
                             ),
-                        MessageRenderer.MutedText("", 12).BindText(_sendStatus)
+                        MessageRenderer.MutedText("").BindText(_sendStatus)
                     )
             );
         var right = new DockPanel().Children(
