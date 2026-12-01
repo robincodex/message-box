@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PublishAot>true</PublishAot>
+    <MewUIBackend>Direct2D</MewUIBackend>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aprillz.MewUI.Markdown" Version="0.22.1" />
+    <PackageReference Include="Aprillz.MewUI.Windows" Version="0.22.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MessageBox.Core\MessageBox.Core.csproj" />
+    <ProjectReference Include="..\MessageBox.Rendering\MessageBox.Rendering.csproj" />
+  </ItemGroup>
+</Project>

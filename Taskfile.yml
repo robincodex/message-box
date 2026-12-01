@@ -21,6 +21,11 @@ tasks:
     cmds:
       - dotnet run --project "src\MessageBox.Desktop\MessageBox.Desktop.csproj"
 
+  previewer:
+    desc: 启动消息格式预览器（编辑、预览并发送 Markdown/卡片消息）
+    cmds:
+      - dotnet run --project "src\MessageBox.Previewer\MessageBox.Previewer.csproj"
+
   build:
     desc: 构建解决方案
     cmds:

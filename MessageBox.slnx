@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/MessageBox.Core/MessageBox.Core.csproj" />
     <Project Path="src/MessageBox.Desktop/MessageBox.Desktop.csproj" />
+    <Project Path="src/MessageBox.Previewer/MessageBox.Previewer.csproj" />
     <Project Path="src/MessageBox.Rendering/MessageBox.Rendering.csproj" />
     <Project Path="src/MessageBox.Server/MessageBox.Server.csproj" />
   </Folder>
