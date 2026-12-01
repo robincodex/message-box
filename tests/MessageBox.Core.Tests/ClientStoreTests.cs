@@ -1,6 +1,7 @@
 using MessageBox.Core.Client;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
+using MessageBox.Core.Validation;
 using Microsoft.Data.Sqlite;
 
 namespace MessageBox.Core.Tests;
@@ -203,6 +204,155 @@ public sealed class ClientStoreTests
         Assert.Equal(1, store.DeleteExpired());
         Assert.Equal("newly-downloaded", Assert.Single(store.GetMessages(id)).Message.Id);
         Assert.Equal(2, Assert.Single(store.GetSubscriptions()).Cursor);
+    }
+
+    /// <summary>
+    /// 验证未保存时返回默认偏好，保存后重新打开仍能读回全部字段，非法取值被拒绝且不覆盖已有配置。
+    /// </summary>
+    [Fact]
+    public void Settings_RoundTripAndRejectInvalidValues()
+    {
+        using var fixture = new StoreFixture();
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        Assert.Equal(new ClientSettings(), store.GetSettings());
+        var settings = new ClientSettings
+        {
+            Language = "en",
+            Theme = "dark",
+            FontFamily = "Segoe UI",
+            FontSize = 15,
+            CloseAction = "exit",
+            LaunchAtStartup = true,
+            ShowWindowOnStartup = true,
+            RetentionDays = 30,
+        };
+        store.SaveSettings(settings);
+
+        Assert.Equal(settings, new ClientStore(fixture.DatabasePath, fixture.Clock).GetSettings());
+        Assert.Throws<ArgumentException>(() =>
+            store.SaveSettings(settings with { Language = "fr" })
+        );
+        Assert.Throws<ArgumentException>(() => store.SaveSettings(settings with { FontSize = 40 }));
+        Assert.Throws<ArgumentException>(() =>
+            store.SaveSettings(settings with { RetentionDays = 0 })
+        );
+        Assert.Equal(settings, store.GetSettings());
+    }
+
+    /// <summary>
+    /// 验证通知默认关闭，添加时与之后修改的通知标签都会持久化，越权标签被拒绝。
+    /// </summary>
+    [Fact]
+    public void Notification_PersistsAndRejectsTagsOutsideScope()
+    {
+        using var fixture = new StoreFixture();
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        SubscriptionInfo info = Info("first") with
+        {
+            Tags = [new() { Id = "build", Name = "Build" }],
+            IncludesUncategorized = true,
+        };
+        string quiet = store.AddSubscription(Link, Info("quiet"), "Quiet", "encrypted");
+        string id = store.AddSubscription(Link, info, "First", "encrypted", true, ["build"]);
+
+        LocalSubscription defaults = store.GetSubscriptions().Single(item => item.Id == quiet);
+        Assert.False(defaults.NotifyEnabled);
+        Assert.Empty(defaults.NotifyTags);
+        LocalSubscription added = store.GetSubscriptions().Single(item => item.Id == id);
+        Assert.True(added.NotifyEnabled);
+        Assert.Equal(new[] { "build" }, added.NotifyTags);
+
+        store.UpdateNotification(id, false, [MessageLimits.UncategorizedTagId, "build"]);
+        LocalSubscription updated = store.GetSubscriptions().Single(item => item.Id == id);
+        Assert.False(updated.NotifyEnabled);
+        Assert.Equal(
+            new[] { "build", MessageLimits.UncategorizedTagId },
+            updated.NotifyTags.Order(StringComparer.Ordinal)
+        );
+        Assert.Throws<ArgumentException>(() => store.UpdateNotification(id, true, ["secret"]));
+        Assert.Throws<ArgumentException>(() =>
+            store.UpdateNotification(quiet, true, [MessageLimits.UncategorizedTagId])
+        );
+        Assert.Throws<ArgumentException>(() =>
+            store.AddSubscription(Link, Info("other"), "Other", "encrypted", true, ["build"])
+        );
+        Assert.False(store.GetSubscriptions().Single(item => item.Id == id).NotifyEnabled);
+    }
+
+    /// <summary>
+    /// 验证旧版本缺少通知列的数据库打开后补齐列，原订阅保留且通知默认关闭。
+    /// </summary>
+    [Fact]
+    public void Open_MigratesDatabaseWithoutNotificationColumns()
+    {
+        using var fixture = new StoreFixture();
+        using (
+            var connection = new SqliteConnection(
+                new SqliteConnectionStringBuilder
+                {
+                    DataSource = fixture.DatabasePath,
+                    Pooling = false,
+                }.ToString()
+            )
+        )
+        {
+            connection.Open();
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE client_subscriptions (
+                    id TEXT PRIMARY KEY, station_id TEXT NOT NULL, credential_id TEXT NOT NULL,
+                    name TEXT NOT NULL, base_address TEXT NOT NULL, protected_token TEXT NOT NULL,
+                    info_json TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0,
+                    initialized INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE (station_id, credential_id)
+                );
+                INSERT INTO client_subscriptions (id, station_id, credential_id, name, base_address, protected_token, info_json)
+                VALUES ('legacy', 'station', 'first', 'Legacy', 'https://station.example/', 'encrypted', '{"stationId":"station","id":"first","name":"Station"}');
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        LocalSubscription legacy = Assert.Single(store.GetSubscriptions());
+        Assert.Equal("legacy", legacy.Id);
+        Assert.False(legacy.NotifyEnabled);
+        Assert.Empty(legacy.NotifyTags);
+        store.UpdateNotification("legacy", true, []);
+        Assert.True(Assert.Single(store.GetSubscriptions()).NotifyEnabled);
+    }
+
+    /// <summary>
+    /// 验证无标签消息只命中未分类，有标签消息命中任一通知标签。
+    /// </summary>
+    [Fact]
+    public void NotificationRules_MatchTagsAndUncategorized()
+    {
+        var tags = new HashSet<string> { "build" };
+        var withUncategorized = new HashSet<string> { MessageLimits.UncategorizedTagId };
+
+        Assert.True(NotificationRules.Matches(Message("a", 1, "general", "deploy", "build"), tags));
+        Assert.False(NotificationRules.Matches(Message("b", 2, "general", "deploy"), tags));
+        Assert.False(NotificationRules.Matches(Message("c", 3), tags));
+        Assert.True(NotificationRules.Matches(Message("d", 4), withUncategorized));
+        Assert.False(
+            NotificationRules.Matches(Message("e", 5, "general", "build"), withUncategorized)
+        );
+    }
+
+    /// <summary>
+    /// 验证同站同消息只登记一次，不同站相同标识独立，超出容量后最早的记录被淘汰。
+    /// </summary>
+    [Fact]
+    public void NotificationTracker_DeduplicatesAndEvictsOldest()
+    {
+        var tracker = new NotificationTracker(capacity: 2);
+
+        Assert.True(tracker.TryMark("station", "a"));
+        Assert.False(tracker.TryMark("station", "a"));
+        Assert.True(tracker.TryMark("other", "a"));
+        Assert.True(tracker.TryMark("station", "b"));
+        Assert.True(tracker.TryMark("station", "a"));
+        Assert.False(tracker.TryMark("station", "b"));
     }
 
     /// <summary>

@@ -21,8 +21,10 @@ public sealed class ClientStore
             name TEXT NOT NULL, base_address TEXT NOT NULL, protected_token TEXT NOT NULL,
             info_json TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0,
             initialized INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0,
+            notify_enabled INTEGER NOT NULL DEFAULT 0, notify_tags TEXT NOT NULL DEFAULT '[]',
             UNIQUE (station_id, credential_id)
         );
+        CREATE TABLE IF NOT EXISTS client_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS client_messages (
             station_id TEXT NOT NULL, id TEXT NOT NULL, channel_id TEXT NOT NULL,
             sequence INTEGER NOT NULL, created_at INTEGER NOT NULL, received_at INTEGER NOT NULL,
@@ -68,6 +70,102 @@ public sealed class ClientStore
         using SqliteCommand command = connection.CreateCommand();
         command.CommandText = Schema;
         command.ExecuteNonQuery();
+        // 旧版本数据库缺少通知列时补齐，默认关闭通知。
+        if (
+            connection.QuerySingle<long>(
+                "SELECT count(*) FROM pragma_table_info('client_subscriptions') WHERE name = 'notify_enabled';"
+            ) == 0
+        )
+        {
+            connection.Execute(
+                """
+                ALTER TABLE client_subscriptions ADD COLUMN notify_enabled INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE client_subscriptions ADD COLUMN notify_tags TEXT NOT NULL DEFAULT '[]';
+                """
+            );
+        }
+    }
+
+    /// <summary>
+    /// 读取客户端偏好，未保存过时返回默认值。
+    /// </summary>
+    /// <returns>经过校验的偏好。</returns>
+    public ClientSettings GetSettings()
+    {
+        using var connection = Open();
+        string? json = connection.QuerySingleOrDefault<string>(
+            "SELECT value FROM client_settings WHERE key = 'app';"
+        );
+        if (json is null)
+            return new ClientSettings();
+        ClientSettings settings = JsonSerializer.Deserialize(
+            json,
+            ClientJsonContext.Default.ClientSettings
+        ) ?? throw new JsonException("本地偏好为空。");
+        settings.Validate();
+        return settings;
+    }
+
+    /// <summary>
+    /// 校验并保存客户端偏好。
+    /// </summary>
+    /// <param name="settings">新的偏好。</param>
+    public void SaveSettings(ClientSettings settings)
+    {
+        settings.Validate();
+        string json = JsonSerializer.Serialize(settings, ClientJsonContext.Default.ClientSettings);
+        using var connection = Open();
+        connection.Execute(
+            """
+            INSERT INTO client_settings (key, value) VALUES ('app', @Json)
+            ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+            """,
+            new { Json = json }
+        );
+    }
+
+    /// <summary>
+    /// 修改订阅的系统通知设置，立即对后续消息生效。
+    /// </summary>
+    /// <param name="id">本地订阅标识。</param>
+    /// <param name="enabled">是否开启系统通知。</param>
+    /// <param name="tags">通知标签，只能是订阅授权标签或未分类。</param>
+    public void UpdateNotification(string id, bool enabled, IEnumerable<string> tags)
+    {
+        LocalSubscription subscription = GetSubscriptions().SingleOrDefault(item => item.Id == id)
+            ?? throw new InvalidOperationException("订阅不存在。");
+        string tagsJson = NotificationTagsJson(subscription.Info, tags);
+        using var connection = Open();
+        connection.Execute(
+            "UPDATE client_subscriptions SET notify_enabled = @Enabled, notify_tags = @Tags WHERE id = @Id;",
+            new
+            {
+                Id = id,
+                Enabled = enabled,
+                Tags = tagsJson,
+            }
+        );
+    }
+
+    /// <summary>
+    /// 校验通知标签属于订阅范围，并序列化为去重后的 JSON 数组。
+    /// </summary>
+    /// <param name="info">订阅授权目录。</param>
+    /// <param name="tags">待保存的通知标签。</param>
+    /// <returns>JSON 数组。</returns>
+    private static string NotificationTagsJson(SubscriptionInfo info, IEnumerable<string> tags)
+    {
+        string[] values = tags.Distinct(StringComparer.Ordinal).ToArray();
+        foreach (string tag in values)
+        {
+            bool allowed =
+                tag == MessageLimits.UncategorizedTagId
+                    ? info.IncludesUncategorized
+                    : info.Tags.Any(item => item.Id == tag);
+            if (!allowed)
+                throw new ArgumentException($"通知标签不在订阅范围内：{tag}", nameof(tags));
+        }
+        return JsonSerializer.Serialize(values, ClientJsonContext.Default.StringArray);
     }
 
     /// <summary>
@@ -82,7 +180,8 @@ public sealed class ClientStore
                 """
                 SELECT id AS Id, station_id AS StationId, credential_id AS CredentialId, name AS Name,
                     base_address AS BaseAddress, protected_token AS ProtectedToken, info_json AS InfoJson,
-                    cursor AS Cursor, initialized AS IsInitialized, revoked AS IsRevoked
+                    cursor AS Cursor, initialized AS IsInitialized, revoked AS IsRevoked,
+                    notify_enabled AS NotifyEnabled, notify_tags AS NotifyTagsJson
                 FROM client_subscriptions ORDER BY name, id;
                 """
             )
@@ -96,12 +195,16 @@ public sealed class ClientStore
     /// <param name="info">经过服务端认证取得的预览。</param>
     /// <param name="name">用户确认的本地名称。</param>
     /// <param name="protectedToken">平台加密后的令牌。</param>
+    /// <param name="notify">是否开启系统通知，默认关闭。</param>
+    /// <param name="notifyTags">通知标签，只能是订阅授权标签或未分类。</param>
     /// <returns>新建的本地标识。</returns>
     public string AddSubscription(
         SubscriptionLink link,
         SubscriptionInfo info,
         string name,
-        string protectedToken
+        string protectedToken,
+        bool notify = false,
+        IEnumerable<string>? notifyTags = null
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(info.StationId);
@@ -112,6 +215,7 @@ public sealed class ClientStore
         {
             throw new ArgumentException("订阅名称不能超过 120 个字符。", nameof(name));
         }
+        string notifyTagsJson = NotificationTagsJson(info, notifyTags ?? []);
 
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
@@ -134,8 +238,8 @@ public sealed class ClientStore
         );
         connection.Execute(
             """
-            INSERT INTO client_subscriptions (id, station_id, credential_id, name, base_address, protected_token, info_json)
-            VALUES (@Id, @StationId, @CredentialId, @Name, @BaseAddress, @ProtectedToken, @InfoJson);
+            INSERT INTO client_subscriptions (id, station_id, credential_id, name, base_address, protected_token, info_json, notify_enabled, notify_tags)
+            VALUES (@Id, @StationId, @CredentialId, @Name, @BaseAddress, @ProtectedToken, @InfoJson, @Notify, @NotifyTags);
             """,
             new
             {
@@ -146,6 +250,8 @@ public sealed class ClientStore
                 BaseAddress = link.BaseUri.AbsoluteUri,
                 ProtectedToken = protectedToken,
                 InfoJson = infoJson,
+                Notify = notify,
+                NotifyTags = notifyTagsJson,
             },
             transaction
         );

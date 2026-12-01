@@ -68,4 +68,6 @@ public sealed record SubscriptionChannel
 [JsonSerializable(typeof(MessageSyncBatch))]
 [JsonSerializable(typeof(PublishMessageRequest))]
 [JsonSerializable(typeof(PublishMessageResult))]
+[JsonSerializable(typeof(Client.ClientSettings))]
+[JsonSerializable(typeof(string[]))]
 public partial class ClientJsonContext : JsonSerializerContext { }
