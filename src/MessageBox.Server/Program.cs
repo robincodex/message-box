@@ -44,6 +44,7 @@ var app = builder.Build();
 app.UseWebSockets();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapGet("/", () => Results.Redirect("/admin"));
 app.MapGet("/admin", () => Results.Content(AdminPage.Html, "text/html; charset=utf-8"));
 app.MapGet("/subscribe", () => Results.Content(
         """

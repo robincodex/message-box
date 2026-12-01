@@ -133,71 +133,83 @@ internal sealed class MainWindow : Window
             );
         this.Title("消息盒子")
             .Content(
-                new Grid()
-                    .Columns("250,*")
-                    .Margin(16)
-                    .Spacing(16)
-                    .Children(
-                        new DockPanel()
-                            .Spacing(14)
-                            .Children(
-                                new TextBlock().Text("消息盒子").FontSize(22).Bold().DockTop(),
-                                new Button()
-                                    .Content("添加订阅")
-                                    .OnClick(AddSubscription)
-                                    .DockBottom(),
-                                _navigation
-                            ),
-                        new DockPanel()
-                            .Column(1)
-                            .Spacing(12)
-                            .Children(
-                                new StackPanel()
-                                    .Vertical()
-                                    .Spacing(10)
-                                    .DockTop()
-                                    .Children(
-                                        new TextBlock().BindText(_heading).FontSize(20).Bold(),
-                                        new StackPanel()
-                                            .Horizontal()
-                                            .Spacing(8)
-                                            .Children(
-                                                new Button()
-                                                    .Content("跟随系统")
-                                                    .OnClick(() =>
-                                                        Application.Current.SetThemeMode(
-                                                            ThemeVariant.System
+                ThemedSurface(
+                    new Grid()
+                        .Columns("250,*")
+                        .Margin(16)
+                        .Spacing(16)
+                        .Children(
+                            new DockPanel()
+                                .Spacing(14)
+                                .Children(
+                                    new TextBlock().Text("消息盒子").FontSize(22).Bold().DockTop(),
+                                    new Button()
+                                        .Content("添加订阅")
+                                        .OnClick(AddSubscription)
+                                        .DockBottom(),
+                                    _navigation
+                                ),
+                            new DockPanel()
+                                .Column(1)
+                                .Spacing(12)
+                                .Children(
+                                    new StackPanel()
+                                        .Vertical()
+                                        .Spacing(10)
+                                        .DockTop()
+                                        .Children(
+                                            new TextBlock().BindText(_heading).FontSize(20).Bold(),
+                                            new StackPanel()
+                                                .Horizontal()
+                                                .Spacing(8)
+                                                .Children(
+                                                    new Button()
+                                                        .Content("跟随系统")
+                                                        .OnClick(() =>
+                                                            Application.Current.SetThemeMode(
+                                                                ThemeVariant.System
+                                                            )
+                                                        ),
+                                                    new Button()
+                                                        .Content("浅色")
+                                                        .OnClick(() =>
+                                                            Application.Current.SetThemeMode(
+                                                                ThemeVariant.Light
+                                                            )
+                                                        ),
+                                                    new Button()
+                                                        .Content("深色")
+                                                        .OnClick(() =>
+                                                            Application.Current.SetThemeMode(
+                                                                ThemeVariant.Dark
+                                                            )
                                                         )
-                                                    ),
-                                                new Button()
-                                                    .Content("浅色")
-                                                    .OnClick(() =>
-                                                        Application.Current.SetThemeMode(
-                                                            ThemeVariant.Light
-                                                        )
-                                                    ),
-                                                new Button()
-                                                    .Content("深色")
-                                                    .OnClick(() =>
-                                                        Application.Current.SetThemeMode(
-                                                            ThemeVariant.Dark
-                                                        )
-                                                    )
-                                            )
-                                    ),
-                                new StackPanel()
-                                    .Vertical()
-                                    .Spacing(10)
-                                    .DockBottom()
-                                    .Children(
-                                        _filters,
-                                        new TextBlock().BindText(_status).FontSize(12)
-                                    ),
-                                _messages
-                            )
-                    )
+                                                )
+                                        ),
+                                    new StackPanel()
+                                        .Vertical()
+                                        .Spacing(10)
+                                        .DockBottom()
+                                        .Children(
+                                            _filters,
+                                            new TextBlock().BindText(_status).FontSize(12)
+                                        ),
+                                    _messages
+                                )
+                        )
+                )
             );
     }
+
+    /// <summary>
+    /// 用铺满窗口的主题背景包裹内容；主题切换时整块区域失效，避免保留渲染只重绘控件区域导致窗口边距残留旧主题颜色。
+    /// </summary>
+    /// <param name="content">窗口实际内容。</param>
+    /// <returns>跟随主题的根容器。</returns>
+    private static Border ThemedSurface(UIElement content) =>
+        new Border()
+            .WithTheme((theme, border) => border.Background(theme.Palette.WindowBackground))
+            .Child(content);
 
     /// <summary>
     /// 重新读取本地目录，并尽量保留当前导航选择。
@@ -410,26 +422,31 @@ internal sealed class MainWindow : Window
                 }
             });
         dialog.Content(
-            new StackPanel()
-                .Vertical()
-                .Spacing(14)
-                .Margin(24)
-                .Children(
-                    new TextBlock().Text("订阅链接"),
-                    new TextBox()
-                        .BindText(linkValue)
-                        .Bind(UIElement.IsEnabledProperty, busy, value => !value)
-                        .OnTextChanged(_ =>
-                        {
-                            confirm.IsEnabled = false;
-                        }),
-                    preview,
-                    new TextBlock().Text("订阅名称"),
-                    new TextBox().BindText(name),
-                    new ScrollViewer().Height(100).Content(detail),
-                    new TextBlock().BindText(status).FontSize(12).TextWrapping(TextWrapping.Wrap),
-                    confirm
-                )
+            ThemedSurface(
+                new StackPanel()
+                    .Vertical()
+                    .Spacing(14)
+                    .Margin(24)
+                    .Children(
+                        new TextBlock().Text("订阅链接"),
+                        new TextBox()
+                            .BindText(linkValue)
+                            .Bind(UIElement.IsEnabledProperty, busy, value => !value)
+                            .OnTextChanged(_ =>
+                            {
+                                confirm.IsEnabled = false;
+                            }),
+                        preview,
+                        new TextBlock().Text("订阅名称"),
+                        new TextBox().BindText(name),
+                        new ScrollViewer().Height(100).Content(detail),
+                        new TextBlock()
+                            .BindText(status)
+                            .FontSize(12)
+                            .TextWrapping(TextWrapping.Wrap),
+                        confirm
+                    )
+            )
         );
         await dialog.ShowDialogAsync(this);
     }
