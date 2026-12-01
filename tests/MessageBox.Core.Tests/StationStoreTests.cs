@@ -11,6 +11,20 @@ namespace MessageBox.Core.Tests;
 public sealed class StationStoreTests
 {
     /// <summary>
+    /// 验证消息站身份在重启和改名后保持不变。
+    /// </summary>
+    [Fact]
+    public void GetStationId_PersistsAcrossReopenAndRename()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath);
+        string identity = station.GetStationId();
+        station.UpdateSettings("Renamed", 30);
+        Assert.True(Guid.TryParseExact(identity, "N", out _));
+        Assert.Equal(identity, new StationStore(fixture.DatabasePath).GetStationId());
+    }
+
+    /// <summary>
     /// 验证首次初始化默认保留期限，并在重新打开数据库后保留管理设置。
     /// </summary>
     [Fact]

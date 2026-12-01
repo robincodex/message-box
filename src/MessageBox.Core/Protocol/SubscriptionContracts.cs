@@ -1,0 +1,69 @@
+using System.Text.Json.Serialization;
+
+namespace MessageBox.Core.Protocol;
+
+/// <summary>
+/// 描述确认订阅之前可预览的消息站和授权目录。
+/// </summary>
+public sealed record SubscriptionInfo
+{
+    /// <summary>
+    /// 获取独立于地址和站点名称的消息站标识。
+    /// </summary>
+    public string StationId { get; init; } = "";
+
+    /// <summary>
+    /// 获取当前订阅凭据标识。
+    /// </summary>
+    public string Id { get; init; } = "";
+
+    /// <summary>
+    /// 获取消息站名称，作为本地订阅的默认名称。
+    /// </summary>
+    public string Name { get; init; } = "";
+
+    /// <summary>
+    /// 获取订阅可查看的频道及标签分配。
+    /// </summary>
+    public IReadOnlyList<SubscriptionChannel> Channels { get; init; } = [];
+
+    /// <summary>
+    /// 获取订阅可选择的标签。
+    /// </summary>
+    public IReadOnlyList<TagDefinition> Tags { get; init; } = [];
+
+    /// <summary>
+    /// 获取当前范围是否包含无标签消息。
+    /// </summary>
+    public bool IncludesUncategorized { get; init; }
+}
+
+/// <summary>
+/// 描述订阅可见的频道目录。
+/// </summary>
+public sealed record SubscriptionChannel
+{
+    /// <summary>
+    /// 获取频道稳定标识。
+    /// </summary>
+    public string Id { get; init; } = "";
+
+    /// <summary>
+    /// 获取频道展示名称。
+    /// </summary>
+    public string Name { get; init; } = "";
+
+    /// <summary>
+    /// 获取该频道分配且订阅可见的标签标识。
+    /// </summary>
+    public IReadOnlyList<string> Tags { get; init; } = [];
+}
+
+/// <summary>
+/// 生成桌面网络和本地缓存使用的 JSON 元数据，避免 AOT 反射序列化。
+/// </summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(SubscriptionInfo))]
+[JsonSerializable(typeof(MessageEnvelope))]
+[JsonSerializable(typeof(MessageSyncBatch))]
+public partial class ClientJsonContext : JsonSerializerContext { }

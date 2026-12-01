@@ -16,6 +16,12 @@ public sealed class StationStore
     /// 获取可重复应用的消息站管理结构。
     /// </summary>
     private const string SchemaSql = """
+        CREATE TABLE IF NOT EXISTS station_identity (
+            singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+            id TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO station_identity (singleton_id, id)
+        VALUES (1, lower(hex(randomblob(16))));
         CREATE TABLE IF NOT EXISTS station_settings (
             singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
             name TEXT NOT NULL,
@@ -111,6 +117,18 @@ public sealed class StationStore
         using var connection = OpenConnection();
         return connection.QuerySingle<StationSettings>(
             "SELECT name AS Name, retention_days AS RetentionDays FROM station_settings WHERE singleton_id = 1;"
+        );
+    }
+
+    /// <summary>
+    /// 读取首次创建时生成且在重启、改名后保持不变的消息站标识。
+    /// </summary>
+    /// <returns>数据库持久化的消息站标识。</returns>
+    public string GetStationId()
+    {
+        using var connection = OpenConnection();
+        return connection.QuerySingle<string>(
+            "SELECT id FROM station_identity WHERE singleton_id = 1;"
         );
     }
 

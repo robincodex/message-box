@@ -45,6 +45,16 @@ app.UseWebSockets();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapGet("/admin", () => Results.Content(AdminPage.Html, "text/html; charset=utf-8"));
+app.MapGet("/subscribe", () => Results.Content(
+        """
+        <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="referrer" content="no-referrer"><title>添加订阅</title>
+        <body style="color-scheme:dark;background:#111416;color:#e6edef;font:16px/1.8 system-ui;padding:10vw">
+        <h1>添加到消息盒子</h1><p>复制地址栏中的完整订阅链接，在桌面客户端选择「添加订阅」。</p>
+        <p>链接包含访问令牌，请勿公开分享。</p></body></html>
+        """,
+        "text/html; charset=utf-8"
+    ));
 
 var admin = app.MapGroup("/admin/api");
 admin.AddEndpointFilter(
@@ -136,22 +146,26 @@ app.MapGet("/v1/subscription", (HttpContext context) =>
         stationStore.GetChannelTags();
 
     return Results.Ok(
-        new
+        new SubscriptionInfo
         {
-            id = credential.Id,
-            name = stationStore.GetSettings().Name,
-            channels = channels.Select(channel => new
-            {
-                channel.Id,
-                channel.Name,
-                Tags = channelTags[channel.Id]
-                    .Where(tagId =>
-                        credential.Scope.AllTags || credential.Scope.TagIds.Contains(tagId)
-                    )
-                    .ToArray(),
-            }),
-            tags,
-            includesUncategorized = credential.Scope.AllTags
+            StationId = stationStore.GetStationId(),
+            Id = credential.Id,
+            Name = stationStore.GetSettings().Name,
+            Channels = channels
+                .Select(channel => new SubscriptionChannel
+                {
+                    Id = channel.Id,
+                    Name = channel.Name,
+                    Tags = channelTags[channel.Id]
+                        .Where(tagId =>
+                            credential.Scope.AllTags || credential.Scope.TagIds.Contains(tagId)
+                        )
+                        .ToArray(),
+                })
+                .ToArray(),
+            Tags = tags,
+            IncludesUncategorized =
+                credential.Scope.AllTags
                 || credential.Scope.TagIds.Contains(MessageLimits.UncategorizedTagId),
         }
     );
@@ -310,6 +324,7 @@ static IReadOnlyDictionary<string, IReadOnlyCollection<string>> ReadInitialCatal
 /// <summary>
 /// 为消息协议和管理端请求生成可用于 HTTP JSON 序列化的元数据。
 /// </summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(PublishMessageRequest))]
 [JsonSerializable(typeof(PublishMessageResult))]
 [JsonSerializable(typeof(MessageSyncBatch))]
@@ -318,6 +333,7 @@ static IReadOnlyDictionary<string, IReadOnlyCollection<string>> ReadInitialCatal
 [JsonSerializable(typeof(TagDefinition))]
 [JsonSerializable(typeof(CredentialDefinition))]
 [JsonSerializable(typeof(IssuedCredential))]
+[JsonSerializable(typeof(SubscriptionInfo))]
 [JsonSerializable(typeof(UpdateSettingsRequest))]
 [JsonSerializable(typeof(SaveDirectoryEntryRequest))]
 [JsonSerializable(typeof(SetChannelTagsRequest))]
