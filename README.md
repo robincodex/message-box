@@ -14,6 +14,14 @@ task verify
 ```
 
 `task` 可列出所有命令，`task server:watch` 启用服务端热重载。
+
+| 命令 | 说明 |
+| --- | --- |
+| `task db` | 删除并重建开发数据库，写入频道（general/builds/alerts）、标签、全范围订阅凭据和 18 条历史消息；订阅链接打印在终端并写入 `artifacts\dev-subscription.txt`。需先停止消息站；重建后旧订阅失效，需要在桌面端重新添加 |
+| `task send` | 每 5 秒向消息站发送一轮全部示例消息（Markdown 与各类卡片），共 10 轮 |
+| `task previewer` | 启动消息格式预览器：编辑 Markdown 或卡片 JSON、实时预览，并可直接发送 |
+
+常用流程：`task db` → `task server` → 桌面端用打印的链接添加订阅 → `task send`。
 也可以直接在 IDE 中启动消息站的 `http` 配置，无须手动设置环境变量。
 
 开发管理页：<http://localhost:5278/admin>
@@ -31,6 +39,8 @@ task verify
 不要将使用开发默认令牌的消息站暴露到公网。
 
 ## 发布消息
+
+消息格式（Markdown 安全规则与卡片 JSON）见 [docs/message-format.md](docs/message-format.md)。
 
 ```powershell
 $body = @{
@@ -58,7 +68,8 @@ Invoke-RestMethod http://localhost:5278/v1/messages -Method Post `
 
 当前 Windows 客户端使用 MewUI / Markdown 0.22.1，提供：
 
-- 订阅和频道导航、总览去重、标签筛选及可变高度虚拟消息列表。
+- 类 Discord 的两栏布局：左侧订阅和频道导航，右侧消息区；总览去重、标签筛选及可变高度虚拟消息列表。
+- Markdown 与卡片消息渲染，远程图片按限制加载，链接由系统浏览器打开。
 - 首次同步授权范围内最近 100 条；之后按持久化游标补发，每批最多 100 条。
 - 独立订阅连接、暂时断线自动重试；订阅撤销后停止同步但保留已下载消息。
 - 跟随系统、浅色和深色主题切换，以及单实例运行。
@@ -66,10 +77,10 @@ Invoke-RestMethod http://localhost:5278/v1/messages -Method Post `
 本地数据保存在 `%LOCALAPPDATA%\MessageBox\client.db`。
 订阅令牌使用 Windows DPAPI 绑定当前用户加密；消息正文不加密。
 本地缓存按接收时间保留 90 天，启动时清理；与消息站默认保留 30 天相互独立。
-Markdown 不启用原始 HTML，目前不加载远程图片，图片只显示替代文本。
+Markdown 不启用原始 HTML，只加载 http/https 远程图片（单张不超过 10 MiB）。
 
 桌面端仍处于初版阶段，尚未实现系统通知、托盘、开机启动、字体设置、
-主题持久化、中英文切换、可配置本地保留期限、总览频道筛选、卡片消息和独立预览器。
+主题持久化、中英文切换、可配置本地保留期限和总览频道筛选。
 当前关闭窗口会直接退出，不会最小化到托盘。
 
 ## Windows Native AOT 发布
