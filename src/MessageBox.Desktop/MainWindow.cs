@@ -45,7 +45,7 @@ internal sealed class MainWindow : Window
     private ListBox _navigation = null!;
 
     /// <summary>
-    /// 获取当前频道的标签筛选控件容器。
+    /// 获取频道与标签筛选控件容器。
     /// </summary>
     private WrapPanel _filters = null!;
 
@@ -58,6 +58,16 @@ internal sealed class MainWindow : Window
     /// 记录上次显示的标签，目录刷新时只自动启用新增标签。
     /// </summary>
     private readonly HashSet<string> _knownTags = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 获取总览或整个订阅中启用的频道，键为“消息站标识/频道标识”。
+    /// </summary>
+    private readonly HashSet<string> _enabledChannels = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 记录上次显示的频道，目录刷新时只自动启用新增频道。
+    /// </summary>
+    private readonly HashSet<string> _knownChannels = new(StringComparer.Ordinal);
 
     /// <summary>
     /// 保存当前可见数量，连接状态更新时不重新绑定消息列表。
@@ -624,9 +634,9 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 根据当前目录生成标签开关，筛选命中任一启用标签的整条消息。
+    /// 根据当前目录生成频道与标签开关：总览和整个订阅可按频道筛选，标签筛选命中任一启用标签的整条消息。
     /// </summary>
-    /// <param name="reset">是否因用户切换导航而重新启用全部标签。</param>
+    /// <param name="reset">是否因用户切换导航而重新启用全部频道和标签。</param>
     private void BuildFilters(bool reset)
     {
         _filters.Clear();
@@ -634,10 +644,52 @@ internal sealed class MainWindow : Window
         {
             _enabledTags.Clear();
             _knownTags.Clear();
+            _enabledChannels.Clear();
+            _knownChannels.Clear();
         }
-        IEnumerable<LocalSubscription> subscriptions = _state.Store.GetSubscriptions();
+        LocalSubscription[] subscriptions = _state.Store.GetSubscriptions().ToArray();
         if (_selected.SubscriptionId is not null)
-            subscriptions = subscriptions.Where(item => item.Id == _selected.SubscriptionId);
+            subscriptions = subscriptions
+                .Where(item => item.Id == _selected.SubscriptionId)
+                .ToArray();
+        (string Key, string Name)[] channels = [];
+        if (_selected.ChannelId is null)
+        {
+            bool multipleStations =
+                subscriptions.Select(item => item.Info.StationId).Distinct().Count() > 1;
+            channels = subscriptions
+                .SelectMany(subscription =>
+                    subscription.Info.Channels.Select(channel =>
+                        (
+                            Key: $"{subscription.Info.StationId}/{channel.Id}",
+                            Name: multipleStations
+                                ? $"# {channel.Name} · {subscription.Name}"
+                                : $"# {channel.Name}"
+                        )
+                    )
+                )
+                .DistinctBy(channel => channel.Key)
+                .ToArray();
+        }
+        foreach ((string key, string name) in channels)
+        {
+            if (!_knownChannels.Contains(key))
+                _enabledChannels.Add(key);
+            _filters.Add(
+                FilterCheckBox(name, _enabledChannels.Contains(key))
+                    .OnCheckedChanged(value =>
+                    {
+                        if (value)
+                            _enabledChannels.Add(key);
+                        else
+                            _enabledChannels.Remove(key);
+                        LoadMessages();
+                    })
+            );
+        }
+        _knownChannels.Clear();
+        _knownChannels.UnionWith(channels.Select(channel => channel.Key));
+        _enabledChannels.IntersectWith(_knownChannels);
         var tags = subscriptions
             .SelectMany(item => item.Info.Tags.Select(tag => (tag.Id, tag.Name)))
             .Append((Id: MessageLimits.UncategorizedTagId, Name: L.T("未分类", "Uncategorized")))
@@ -648,10 +700,7 @@ internal sealed class MainWindow : Window
             if (!_knownTags.Contains(id))
                 _enabledTags.Add(id);
             _filters.Add(
-                new CheckBox()
-                    .Content(name)
-                    .IsChecked(_enabledTags.Contains(id))
-                    .Margin(0, 0, 12, 4)
+                FilterCheckBox(name, _enabledTags.Contains(id))
                     .OnCheckedChanged(value =>
                     {
                         if (value)
@@ -668,7 +717,16 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 以当前导航与标签条件刷新虚拟列表，不生成每条消息的视图对象。
+    /// 创建筛选栏中的单个开关。
+    /// </summary>
+    /// <param name="label">显示文本。</param>
+    /// <param name="isChecked">初始是否启用。</param>
+    /// <returns>筛选复选框。</returns>
+    private static CheckBox FilterCheckBox(string label, bool isChecked) =>
+        new CheckBox().Content(label).IsChecked(isChecked).Margin(0, 0, 12, 4);
+
+    /// <summary>
+    /// 以当前导航、频道与标签条件刷新虚拟列表，不生成每条消息的视图对象。
     /// </summary>
     private void LoadMessages()
     {
@@ -678,9 +736,15 @@ internal sealed class MainWindow : Window
         );
         CachedMessage[] visible = cached
             .Where(item =>
-                item.Message.Tags.Count == 0
-                    ? _enabledTags.Contains(MessageLimits.UncategorizedTagId)
-                    : item.Message.Tags.Any(_enabledTags.Contains)
+                (
+                    _selected.ChannelId is not null
+                    || _enabledChannels.Contains($"{item.StationId}/{item.Message.ChannelId}")
+                )
+                && (
+                    item.Message.Tags.Count == 0
+                        ? _enabledTags.Contains(MessageLimits.UncategorizedTagId)
+                        : item.Message.Tags.Any(_enabledTags.Contains)
+                )
             )
             .ToArray();
         _messages.Items(
