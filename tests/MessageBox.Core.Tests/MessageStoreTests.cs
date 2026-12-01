@@ -174,6 +174,31 @@ public sealed class MessageStoreTests
     }
 
     /// <summary>
+    /// 验证首次同步选择最新的 100 条可见消息，并将游标越过较早历史。
+    /// </summary>
+    [Fact]
+    public void GetLatestBatch_ReturnsMostRecentHundredAndSkipsOlderHistory()
+    {
+        using var fixture = new StoreFixture();
+        for (int index = 1; index <= MessageLimits.MaximumBatchSize + 1; index++)
+        {
+            fixture.Store.Publish(Request("alerts", index.ToString()), "credential-1");
+        }
+
+        MessageSyncBatch initial = fixture.Store.GetLatestBatch(
+            new CredentialScope { AllChannels = true, AllTags = true }
+        );
+        MessageSyncBatch followUp = fixture.Store.GetBatch(initial.NextCursor);
+
+        Assert.Equal(100, initial.Messages.Count);
+        Assert.Equal("2", initial.Messages[0].Content);
+        Assert.Equal("101", initial.Messages[^1].Content);
+        Assert.Equal(101, initial.NextCursor);
+        Assert.False(initial.HasMore);
+        Assert.Empty(followUp.Messages);
+    }
+
+    /// <summary>
     /// 验证调用方不能将协议批次上限提高到 100 条以上。
     /// </summary>
     [Fact]
@@ -199,6 +224,85 @@ public sealed class MessageStoreTests
         var exception = Assert.Throws<MessageValidationException>(() => fixture.Store.GetBatch(-1));
 
         Assert.Equal("invalid_cursor", exception.Code);
+    }
+
+    /// <summary>
+    /// 验证订阅任一标签命中时返回完整消息标签，并排除其他频道和标签。
+    /// </summary>
+    [Fact]
+    public void GetBatch_FiltersByChannelAndAnySelectedTagWithoutRedactingMessageTags()
+    {
+        using var fixture = new StoreFixture();
+        fixture.Store.Publish(Request("build", "both", "build", "internal"), "publisher");
+        fixture.Store.Publish(Request("build", "other-tag", "ops"), "publisher");
+        fixture.Store.Publish(Request("alerts", "other-channel", "build"), "publisher");
+        var scope = new CredentialScope
+        {
+            ChannelIds = new HashSet<string>(["build"], StringComparer.Ordinal),
+            TagIds = new HashSet<string>(["build"], StringComparer.Ordinal),
+        };
+
+        MessageSyncBatch batch = fixture.Store.GetBatch(0, scope);
+
+        Assert.Equal(["both"], batch.Messages.Select(message => message.Content));
+        Assert.Equal(["build", "internal"], batch.Messages[0].Tags);
+        Assert.Equal(1, batch.NextCursor);
+        Assert.False(batch.HasMore);
+    }
+
+    /// <summary>
+    /// 验证未分类授权只匹配无标签消息，空标签范围不会意外读取消息。
+    /// </summary>
+    [Fact]
+    public void GetBatch_UncategorizedRequiresExplicitSelectionAndEmptyScopeAdvancesCursor()
+    {
+        using var fixture = new StoreFixture();
+        fixture.Store.Publish(Request("general", "uncategorized"), "publisher");
+        fixture.Store.Publish(Request("general", "tagged", "build"), "publisher");
+        var emptyScope = new CredentialScope
+        {
+            ChannelIds = new HashSet<string>(["general"], StringComparer.Ordinal),
+        };
+        var uncategorizedScope = new CredentialScope
+        {
+            ChannelIds = new HashSet<string>(["general"], StringComparer.Ordinal),
+            TagIds = new HashSet<string>(
+                [MessageLimits.UncategorizedTagId],
+                StringComparer.Ordinal
+            ),
+        };
+
+        MessageSyncBatch emptyBatch = fixture.Store.GetBatch(0, emptyScope);
+        MessageSyncBatch uncategorizedBatch = fixture.Store.GetBatch(0, uncategorizedScope);
+
+        Assert.Empty(emptyBatch.Messages);
+        Assert.Equal(2, emptyBatch.NextCursor);
+        Assert.Equal(
+            ["uncategorized"],
+            uncategorizedBatch.Messages.Select(message => message.Content)
+        );
+        Assert.Equal(1, uncategorizedBatch.NextCursor);
+    }
+
+    /// <summary>
+    /// 验证站端保留清理只删除截止时间之前的消息，并且新消息序列不会回退。
+    /// </summary>
+    [Fact]
+    public void DeleteMessagesCreatedBefore_RemovesOnlyExpiredRowsAndKeepsSequenceMonotonic()
+    {
+        using var fixture = new StoreFixture();
+        fixture.Store.Publish(Request("general", "expired"), "publisher", "expired-key");
+        fixture.Clock.Advance(TimeSpan.FromDays(30));
+        fixture.Store.Publish(Request("general", "retained"), "publisher", "retained-key");
+
+        int deleted = fixture.Store.DeleteMessagesCreatedBefore(fixture.Clock.GetUtcNow());
+        var next = fixture.Store.Publish(Request("general", "new"), "publisher", "new-key");
+        var remaining = fixture.Store.GetBatch(0);
+
+        Assert.Equal(1, deleted);
+        Assert.Equal(["retained", "new"], remaining.Messages.Select(message => message.Content));
+        Assert.Equal(3, next.Message.Sequence);
+        Assert.Equal(3, remaining.NextCursor);
     }
 
     /// <summary>

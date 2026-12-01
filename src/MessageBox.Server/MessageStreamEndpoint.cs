@@ -18,9 +18,17 @@ public static class MessageStreamEndpoint
     /// <param name="store">消息站的持久化存储。</param>
     /// <param name="apiToken">服务端配置的 API 令牌。</param>
     /// <returns>客户端断开或请求取消后完成的异步任务。</returns>
-    public static async Task HandleAsync(HttpContext context, MessageStore store, string apiToken)
+    public static async Task HandleAsync(
+        HttpContext context,
+        MessageStore store,
+        StationStore stationStore
+    )
     {
-        if (!ApiTokenAuthenticator.IsAuthorized(context, apiToken))
+        string? token = ApiTokenAuthenticator.GetBearerToken(context);
+        AuthenticatedCredential? credential = token is null
+            ? null
+            : stationStore.Authenticate(token);
+        if (credential?.Kind != CredentialKinds.Subscription)
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
@@ -56,7 +64,18 @@ public static class MessageStreamEndpoint
             socket.State == WebSocketState.Open && !context.RequestAborted.IsCancellationRequested
         )
         {
-            MessageSyncBatch batch = store.GetBatch(cursor);
+            credential = stationStore.Authenticate(token!);
+            if (credential?.Kind != CredentialKinds.Subscription)
+            {
+                await socket.CloseAsync(
+                    WebSocketCloseStatus.PolicyViolation,
+                    "Subscription revoked",
+                    context.RequestAborted
+                );
+                return;
+            }
+
+            MessageSyncBatch batch = store.GetBatch(cursor, credential.Scope);
             if (batch.Messages.Count == 0)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(250), context.RequestAborted);

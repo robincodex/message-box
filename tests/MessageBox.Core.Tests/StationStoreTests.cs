@@ -1,0 +1,292 @@
+using MessageBox.Core.Protocol;
+using MessageBox.Core.Storage;
+using MessageBox.Core.Validation;
+using Microsoft.Data.Sqlite;
+
+namespace MessageBox.Core.Tests;
+
+/// <summary>
+/// 验证消息站设置、目录和凭据生命周期的持久化行为。
+/// </summary>
+public sealed class StationStoreTests
+{
+    /// <summary>
+    /// 验证首次初始化默认保留期限，并在重新打开数据库后保留管理设置。
+    /// </summary>
+    [Fact]
+    public void Settings_DefaultToThirtyDaysAndPersistUpdates()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+
+        Assert.Equal(30, station.GetSettings().RetentionDays);
+        station.UpdateSettings("Build Station", 60);
+        var reopened = new StationStore(fixture.DatabasePath, fixture.Clock);
+
+        StationSettings persisted = reopened.GetSettings();
+        Assert.Equal("Build Station", persisted.Name);
+        Assert.Equal(60, persisted.RetentionDays);
+    }
+
+    /// <summary>
+    /// 验证默认目录仅在首次创建频道时导入，不会覆盖之后的管理员改动。
+    /// </summary>
+    [Fact]
+    public void Catalog_InitialImportDoesNotOverwriteExistingChannelConfiguration()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        station.EnsureInitialCatalog(
+            new Dictionary<string, IReadOnlyCollection<string>> { ["general"] = ["build"] }
+        );
+        station.SaveChannel("general", "Renamed");
+        station.SaveTag("ops", "Operations");
+        station.SetChannelTags("general", ["ops"]);
+        station.EnsureInitialCatalog(
+            new Dictionary<string, IReadOnlyCollection<string>> { ["general"] = ["build"] }
+        );
+
+        Assert.Equal("Renamed", Assert.Single(station.GetChannels()).Name);
+        Assert.Equal(
+            new HashSet<string>(["ops"], StringComparer.Ordinal),
+            station.GetChannelPolicy("general")!.AllowedTagIds
+        );
+    }
+
+    /// <summary>
+    /// 验证频道和标签重命名保留稳定标识与创建时间。
+    /// </summary>
+    [Fact]
+    public void Catalog_RenamingKeepsStableIdAndCreationTime()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        station.SaveChannel("build", "Build");
+        station.SaveTag("alerts", "Alerts");
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        station.SaveChannel("build", "Builds");
+        station.SaveTag("alerts", "Alerting");
+
+        ChannelDefinition channel = Assert.Single(station.GetChannels());
+        TagDefinition tag = Assert.Single(station.GetTags());
+
+        Assert.Equal("build", channel.Id);
+        Assert.Equal("Builds", channel.Name);
+        Assert.Equal(DateTimeOffset.UnixEpoch, channel.CreatedAt);
+        Assert.Equal(fixture.Clock.GetUtcNow(), channel.UpdatedAt);
+        Assert.Equal("alerts", tag.Id);
+        Assert.Equal("Alerting", tag.Name);
+        Assert.Equal(DateTimeOffset.UnixEpoch, tag.CreatedAt);
+    }
+
+    /// <summary>
+    /// 验证目录拒绝格式错误标识和系统保留的未分类标签标识。
+    /// </summary>
+    [Theory]
+    [InlineData("bad.id", "name")]
+    [InlineData("uncategorized", "Uncategorized")]
+    public void Catalog_RejectsInvalidOrReservedTagIds(string id, string name)
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+
+        MessageValidationException exception = Assert.Throws<MessageValidationException>(() =>
+            station.SaveTag(id, name)
+        );
+
+        Assert.True(exception.Code is "invalid_identifier" or "reserved_tag_id");
+        Assert.Empty(station.GetTags());
+    }
+
+    /// <summary>
+    /// 验证频道标签替换具备事务性，未知标签不会清空既有分配。
+    /// </summary>
+    [Fact]
+    public void Catalog_InvalidTagAssignmentLeavesPreviousAssignmentsIntact()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        station.SaveChannel("general", "General");
+        station.SaveTag("build", "Build");
+        station.SetChannelTags("general", ["build"]);
+
+        Assert.Throws<MessageValidationException>(() =>
+            station.SetChannelTags("general", ["missing"])
+        );
+
+        Assert.Equal(
+            new HashSet<string>(["build"], StringComparer.Ordinal),
+            station.GetChannelPolicy("general")!.AllowedTagIds
+        );
+    }
+
+    /// <summary>
+    /// 验证签发令牌只在返回结果中明文出现，数据库仅保存摘要且范围可重新读取。
+    /// </summary>
+    [Fact]
+    public void IssueCredential_PersistsOnlyTokenHashAndExplicitScope()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        station.SaveChannel("general", "General");
+        station.SaveTag("build", "Build");
+        IssuedCredential issued = station.IssueCredential(
+            "Build bot",
+            CredentialKinds.Publisher,
+            new CredentialScope
+            {
+                ChannelIds = new HashSet<string>(["general"], StringComparer.Ordinal),
+                TagIds = new HashSet<string>(
+                    ["build", MessageLimits.UncategorizedTagId],
+                    StringComparer.Ordinal
+                ),
+            }
+        );
+
+        AuthenticatedCredential authenticated = Assert.IsType<AuthenticatedCredential>(
+            station.Authenticate(issued.Token)
+        );
+        using var connection = new SqliteConnection(
+            new SqliteConnectionStringBuilder
+            {
+                DataSource = fixture.DatabasePath,
+                Pooling = false,
+            }.ToString()
+        );
+        connection.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT token_hash FROM credentials WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", issued.Credential.Id);
+        string tokenHash = (string)command.ExecuteScalar()!;
+
+        Assert.NotEqual(issued.Token, tokenHash);
+        Assert.Equal(CredentialKinds.Publisher, authenticated.Kind);
+        Assert.Equal(
+            new HashSet<string>(["general"], StringComparer.Ordinal),
+            authenticated.Scope.ChannelIds
+        );
+        Assert.Equal(
+            new HashSet<string>(
+                ["build", MessageLimits.UncategorizedTagId],
+                StringComparer.Ordinal
+            ),
+            authenticated.Scope.TagIds
+        );
+        Assert.DoesNotContain(
+            issued.Token,
+            station.GetCredentials().Select(credential => credential.Name)
+        );
+    }
+
+    /// <summary>
+    /// 验证全部范围凭据保留动态授权标志，允许未来新增频道和标签。
+    /// </summary>
+    [Fact]
+    public void IssueCredential_AllScopeRemainsDynamicAfterCatalogChanges()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        IssuedCredential issued = station.IssueCredential(
+            "Everything",
+            CredentialKinds.Subscription,
+            new CredentialScope { AllChannels = true, AllTags = true }
+        );
+        station.SaveChannel("future", "Future");
+        station.SaveTag("new", "New");
+
+        CredentialDefinition stored = Assert.Single(station.GetCredentials());
+
+        Assert.True(stored.AllChannels);
+        Assert.True(stored.AllTags);
+        Assert.Empty(stored.ChannelIds);
+        Assert.Empty(stored.TagIds);
+        Assert.True(station.Authenticate(issued.Token)!.Scope.AllChannels);
+    }
+
+    /// <summary>
+    /// 验证未知令牌及撤销后的令牌均不能认证，且重复撤销不覆盖首次撤销时间。
+    /// </summary>
+    [Fact]
+    public void RevokeCredential_RejectsUnknownAndRevokedTokens()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        IssuedCredential issued = station.IssueCredential(
+            "Subscription",
+            CredentialKinds.Subscription,
+            new CredentialScope { AllChannels = true, AllTags = true }
+        );
+
+        Assert.Null(station.Authenticate("unknown-token"));
+        Assert.True(station.RevokeCredential(issued.Credential.Id));
+        DateTimeOffset revokedAt = Assert.Single(station.GetCredentials()).RevokedAt!.Value;
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.True(station.RevokeCredential(issued.Credential.Id));
+        Assert.Null(station.Authenticate(issued.Token));
+        Assert.Equal(revokedAt, Assert.Single(station.GetCredentials()).RevokedAt);
+        Assert.False(station.RevokeCredential("unknown-id"));
+    }
+
+    /// <summary>
+    /// 验证更新凭据范围后旧授权立即失效，而新授权在下一次认证时生效。
+    /// </summary>
+    [Fact]
+    public void UpdateCredential_ReplacesScopeForSubsequentAuthentication()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        station.SaveChannel("first", "First");
+        station.SaveChannel("second", "Second");
+        IssuedCredential issued = station.IssueCredential(
+            "Subscription",
+            CredentialKinds.Subscription,
+            new CredentialScope
+            {
+                ChannelIds = new HashSet<string>(["first"], StringComparer.Ordinal),
+            }
+        );
+
+        station.UpdateCredential(
+            issued.Credential.Id,
+            "Renamed",
+            new CredentialScope
+            {
+                ChannelIds = new HashSet<string>(["second"], StringComparer.Ordinal),
+            }
+        );
+
+        AuthenticatedCredential authenticated = station.Authenticate(issued.Token)!;
+        Assert.Equal(
+            new HashSet<string>(["second"], StringComparer.Ordinal),
+            authenticated.Scope.ChannelIds
+        );
+        Assert.Equal("Renamed", Assert.Single(station.GetCredentials()).Name);
+    }
+
+    /// <summary>
+    /// 验证已撤销凭据不能再更新授权范围。
+    /// </summary>
+    [Fact]
+    public void UpdateCredential_RejectsRevokedCredential()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        IssuedCredential issued = station.IssueCredential(
+            "Subscription",
+            CredentialKinds.Subscription,
+            new CredentialScope { AllChannels = true, AllTags = true }
+        );
+        station.RevokeCredential(issued.Credential.Id);
+
+        MessageValidationException exception = Assert.Throws<MessageValidationException>(() =>
+            station.UpdateCredential(
+                issued.Credential.Id,
+                "Changed",
+                new CredentialScope { AllChannels = true, AllTags = true }
+            )
+        );
+
+        Assert.Equal("credential_not_active", exception.Code);
+    }
+}

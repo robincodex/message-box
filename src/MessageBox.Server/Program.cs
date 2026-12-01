@@ -17,44 +17,148 @@ string apiToken = builder.Configuration["MessageBox:ApiToken"]
     ?? throw new InvalidOperationException(
         "启动消息站前必须配置 MessageBox:ApiToken 或 MESSAGEBOX_API_TOKEN。"
     );
-if (string.IsNullOrWhiteSpace(apiToken))
+string adminToken = builder.Configuration["MessageBox:AdminToken"]
+    ?? Environment.GetEnvironmentVariable("MESSAGEBOX_ADMIN_TOKEN")
+    ?? throw new InvalidOperationException(
+        "启动管理网页前必须配置 MessageBox:AdminToken 或 MESSAGEBOX_ADMIN_TOKEN。"
+    );
+if (string.IsNullOrWhiteSpace(apiToken) || string.IsNullOrWhiteSpace(adminToken))
 {
-    throw new InvalidOperationException("消息站 API 令牌不能为空。");
+    throw new InvalidOperationException("消息站 API 令牌和管理员令牌不能为空。");
 }
 
 string databasePath = builder.Configuration["MessageBox:DatabasePath"]
     ?? Environment.GetEnvironmentVariable("MESSAGEBOX_DB_PATH")
     ?? Path.Combine(AppContext.BaseDirectory, "messagebox.db");
-string stationName = builder.Configuration["MessageBox:StationName"] ?? "Message Station";
-Dictionary<string, HashSet<string>> channelTags = ReadChannelTags(builder.Configuration);
-var store = new MessageStore(databasePath);
+var messageStore = new MessageStore(databasePath);
+var stationStore = new StationStore(databasePath);
+stationStore.EnsureBootstrapPublisher(apiToken);
+stationStore.EnsureInitialCatalog(ReadInitialCatalog(builder.Configuration));
+builder.Services.AddSingleton(messageStore);
+builder.Services.AddSingleton(stationStore);
+builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
+builder.Services.AddHostedService<MessageRetentionService>();
 
 var app = builder.Build();
 app.UseWebSockets();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
-app.MapGet("/v1/station", (HttpContext context) =>
+app.MapGet("/admin", () => Results.Content(AdminPage.Html, "text/html; charset=utf-8"));
+
+var admin = app.MapGroup("/admin/api");
+admin.AddEndpointFilter(
+    async (context, next) =>
+    {
+        if (!ApiTokenAuthenticator.IsAdminAuthorized(context.HttpContext, adminToken))
+        {
+            return Results.Unauthorized();
+        }
+
+        return await next(context);
+    }
+);
+admin.MapGet("/settings", () => Results.Ok(stationStore.GetSettings()));
+admin.MapPut("/settings", (UpdateSettingsRequest request) => RunAdmin(() =>
+    {
+        stationStore.UpdateSettings(request.Name, request.RetentionDays);
+        return stationStore.GetSettings();
+    }));
+admin.MapGet("/channels", () =>
 {
-    if (!ApiTokenAuthenticator.IsAuthorized(context, apiToken))
+    IReadOnlyDictionary<string, IReadOnlyCollection<string>> channelTags =
+        stationStore.GetChannelTags();
+    return Results.Ok(
+        stationStore
+            .GetChannels()
+            .Select(channel => new
+            {
+                channel.Id,
+                channel.Name,
+                channel.CreatedAt,
+                channel.UpdatedAt,
+                TagIds = channelTags[channel.Id],
+            })
+    );
+});
+admin.MapPut("/channels/{id}", (string id, SaveDirectoryEntryRequest request) => RunAdmin(() =>
+    {
+        stationStore.SaveChannel(id, request.Name);
+        return stationStore.GetChannels().Single(channel => channel.Id == id);
+    }));
+admin.MapPut("/channels/{id}/tags", (string id, SetChannelTagsRequest request) => RunAdmin(() =>
+    {
+        stationStore.SetChannelTags(id, request.TagIds);
+        return stationStore.GetChannelPolicy(id)!;
+    }));
+admin.MapGet("/tags", () => Results.Ok(stationStore.GetTags()));
+admin.MapPut("/tags/{id}", (string id, SaveDirectoryEntryRequest request) => RunAdmin(() =>
+    {
+        stationStore.SaveTag(id, request.Name);
+        return stationStore.GetTags().Single(tag => tag.Id == id);
+    }));
+admin.MapGet("/credentials", () => Results.Ok(stationStore.GetCredentials()));
+admin.MapPost("/credentials", (SaveCredentialRequest request) =>
+    RunAdmin(() =>
+        stationStore.IssueCredential(request.Name, request.Kind, ToCredentialScope(request))
+    )
+);
+admin.MapPut("/credentials/{id}", (string id, SaveCredentialRequest request) => RunAdmin(() =>
+    {
+        stationStore.UpdateCredential(id, request.Name, ToCredentialScope(request));
+        return stationStore.GetCredentials().Single(credential => credential.Id == id);
+    }));
+admin.MapDelete("/credentials/{id}", (string id) =>
+{
+    bool exists = stationStore.RevokeCredential(id);
+    return exists ? Results.NoContent() : Results.NotFound();
+});
+
+app.MapGet("/v1/subscription", (HttpContext context) =>
+{
+    AuthenticatedCredential? credential = Authenticate(context, stationStore);
+    if (credential?.Kind != CredentialKinds.Subscription)
     {
         return Results.Unauthorized();
     }
 
-    return Results.Json(
+    IReadOnlyList<ChannelDefinition> channels = stationStore
+        .GetChannels()
+        .Where(channel =>
+            credential.Scope.AllChannels || credential.Scope.ChannelIds.Contains(channel.Id)
+        )
+        .ToArray();
+    IReadOnlyList<TagDefinition> tags = stationStore
+        .GetTags()
+        .Where(tag => credential.Scope.AllTags || credential.Scope.TagIds.Contains(tag.Id))
+        .ToArray();
+    IReadOnlyDictionary<string, IReadOnlyCollection<string>> channelTags =
+        stationStore.GetChannelTags();
+
+    return Results.Ok(
         new
         {
-            name = stationName,
-            channels = channelTags.Select(pair => new
+            id = credential.Id,
+            name = stationStore.GetSettings().Name,
+            channels = channels.Select(channel => new
             {
-                id = pair.Key,
-                tags = pair.Value.Order(StringComparer.Ordinal),
+                channel.Id,
+                channel.Name,
+                Tags = channelTags[channel.Id]
+                    .Where(tagId =>
+                        credential.Scope.AllTags || credential.Scope.TagIds.Contains(tagId)
+                    )
+                    .ToArray(),
             }),
+            tags,
+            includesUncategorized = credential.Scope.AllTags
+                || credential.Scope.TagIds.Contains(MessageLimits.UncategorizedTagId),
         }
     );
 });
 app.MapPost("/v1/messages", (HttpContext context, PublishMessageRequest request) =>
 {
-    if (!ApiTokenAuthenticator.IsAuthorized(context, apiToken))
+    AuthenticatedCredential? credential = Authenticate(context, stationStore);
+    if (credential?.Kind != CredentialKinds.Publisher)
     {
         return Results.Unauthorized();
     }
@@ -62,18 +166,15 @@ app.MapPost("/v1/messages", (HttpContext context, PublishMessageRequest request)
     try
     {
         PublishMessageRequest validated = MessageValidator.Validate(request);
-        if (!channelTags.TryGetValue(validated.ChannelId, out HashSet<string>? allowedTagIds))
+        ChannelPublishPolicy? channelPolicy = stationStore.GetChannelPolicy(validated.ChannelId);
+        if (channelPolicy is null)
         {
             return Results.NotFound(new { error = "channel_not_found" });
         }
 
-        MessageValidator.ValidateAuthorization(
-            validated,
-            new CredentialScope { AllChannels = true, AllTags = true },
-            new ChannelPublishPolicy { AllowedTagIds = allowedTagIds }
-        );
+        MessageValidator.ValidateAuthorization(validated, credential.Scope, channelPolicy);
         string? idempotencyKey = context.Request.Headers["Idempotency-Key"].FirstOrDefault();
-        return Results.Ok(store.Publish(validated, "environment-api-token", idempotencyKey));
+        return Results.Ok(messageStore.Publish(validated, credential.Id, idempotencyKey));
     }
     catch (IdempotencyConflictException exception)
     {
@@ -88,54 +189,136 @@ app.MapPost("/v1/messages", (HttpContext context, PublishMessageRequest request)
 });
 app.MapGet("/v1/messages", (HttpContext context, long? after, int? limit) =>
 {
-    if (!ApiTokenAuthenticator.IsAuthorized(context, apiToken))
+    AuthenticatedCredential? credential = Authenticate(context, stationStore);
+    if (credential?.Kind != CredentialKinds.Subscription)
     {
         return Results.Unauthorized();
     }
 
     try
     {
-        return Results.Ok(store.GetBatch(after ?? 0, limit ?? MessageLimits.MaximumBatchSize));
+        return Results.Ok(
+            messageStore.GetBatch(
+                after ?? 0,
+                credential.Scope,
+                limit ?? MessageLimits.MaximumBatchSize
+            )
+        );
     }
     catch (MessageValidationException exception)
     {
         return Results.BadRequest(new { error = exception.Code, message = exception.Message });
     }
 });
-app.Map("/v1/stream", context => MessageStreamEndpoint.HandleAsync(context, store, apiToken));
+app.MapGet("/v1/messages/initial", (HttpContext context, int? limit) =>
+{
+    AuthenticatedCredential? credential = Authenticate(context, stationStore);
+    if (credential?.Kind != CredentialKinds.Subscription)
+    {
+        return Results.Unauthorized();
+    }
+
+    try
+    {
+        return Results.Ok(
+            messageStore.GetLatestBatch(credential.Scope, limit ?? MessageLimits.MaximumBatchSize)
+        );
+    }
+    catch (MessageValidationException exception)
+    {
+        return Results.BadRequest(new { error = exception.Code, message = exception.Message });
+    }
+});
+app.Map("/v1/stream", context =>
+    MessageStreamEndpoint.HandleAsync(context, messageStore, stationStore)
+);
 
 app.Run();
 
 /// <summary>
-/// 从服务端配置源读取频道与标签的对应关系。
+/// 从 HTTP 请求解析有效的订阅或发送凭据。
+/// </summary>
+/// <param name="context">当前 HTTP 请求上下文。</param>
+/// <param name="store">消息站凭据存储。</param>
+/// <returns>有效凭据；令牌无效或已撤销时返回 null。</returns>
+static AuthenticatedCredential? Authenticate(HttpContext context, StationStore store)
+{
+    string? token = ApiTokenAuthenticator.GetBearerToken(context);
+    return token is null ? null : store.Authenticate(token);
+}
+
+/// <summary>
+/// 将管理 API 请求转换为统一的频道和标签授权范围。
+/// </summary>
+/// <param name="request">管理端提交的凭据定义。</param>
+/// <returns>用于凭据校验和持久化的授权范围。</returns>
+static CredentialScope ToCredentialScope(SaveCredentialRequest request) =>
+    new()
+    {
+        AllChannels = request.AllChannels,
+        ChannelIds = request.ChannelIds.ToHashSet(StringComparer.Ordinal),
+        AllTags = request.AllTags,
+        TagIds = request.TagIds.ToHashSet(StringComparer.Ordinal),
+    };
+
+/// <summary>
+/// 将管理操作的协议校验失败映射为明确的 HTTP 400 响应。
+/// </summary>
+/// <typeparam name="T">管理操作的结果类型。</typeparam>
+/// <param name="operation">需要执行的管理操作。</param>
+/// <returns>操作成功结果或带稳定错误码的 400 响应。</returns>
+static IResult RunAdmin<T>(Func<T> operation)
+{
+    try
+    {
+        return Results.Ok(operation());
+    }
+    catch (MessageValidationException exception)
+    {
+        return Results.BadRequest(new { error = exception.Code, message = exception.Message });
+    }
+}
+
+/// <summary>
+/// 读取配置文件中的初始频道和标签分配。
 /// </summary>
 /// <param name="configuration">ASP.NET Core 配置源。</param>
-/// <returns>以频道标识为键、当前分配标签为值的映射。</returns>
-static Dictionary<string, HashSet<string>> ReadChannelTags(IConfiguration configuration)
+/// <returns>仅用于首次初始化的频道及其标签。</returns>
+static IReadOnlyDictionary<string, IReadOnlyCollection<string>> ReadInitialCatalog(
+    IConfiguration configuration
+)
 {
-    var result = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+    var result = new Dictionary<string, IReadOnlyCollection<string>>(StringComparer.Ordinal);
     foreach (
         IConfigurationSection channel in configuration
             .GetSection("MessageBox:ChannelTags")
             .GetChildren()
     )
     {
-        var tags = channel
+        result[channel.Key] = channel
             .GetChildren()
             .Select(tag => tag.Value)
             .Where(value => value is not null)
             .Select(value => value!)
-            .ToHashSet(StringComparer.Ordinal);
-        result.Add(channel.Key, tags);
+            .ToArray();
     }
 
     return result;
 }
 
 /// <summary>
-/// 为 HTTP 和 WebSocket 消息协议提供源生成的 JSON 元数据。
+/// 为消息协议和管理端请求生成可用于 HTTP JSON 序列化的元数据。
 /// </summary>
 [JsonSerializable(typeof(PublishMessageRequest))]
 [JsonSerializable(typeof(PublishMessageResult))]
 [JsonSerializable(typeof(MessageSyncBatch))]
+[JsonSerializable(typeof(StationSettings))]
+[JsonSerializable(typeof(ChannelDefinition))]
+[JsonSerializable(typeof(TagDefinition))]
+[JsonSerializable(typeof(CredentialDefinition))]
+[JsonSerializable(typeof(IssuedCredential))]
+[JsonSerializable(typeof(UpdateSettingsRequest))]
+[JsonSerializable(typeof(SaveDirectoryEntryRequest))]
+[JsonSerializable(typeof(SetChannelTagsRequest))]
+[JsonSerializable(typeof(SaveCredentialRequest))]
 internal partial class ProtocolJsonContext : JsonSerializerContext { }

@@ -223,6 +223,130 @@ public sealed class MessageStore
         int batchSize = MessageLimits.MaximumBatchSize
     )
     {
+        return GetBatchCore(afterSequence, batchSize, null);
+    }
+
+    /// <summary>
+    /// 按订阅凭据的频道和标签范围读取下一批可见消息。
+    /// </summary>
+    /// <param name="afterSequence">上次成功提交的独占游标。</param>
+    /// <param name="scope">订阅凭据的频道和标签范围。</param>
+    /// <param name="batchSize">请求的消息数量，范围为 1 至协议上限。</param>
+    /// <returns>按序列升序排列的可见消息以及下一同步游标。</returns>
+    /// <exception cref="MessageValidationException">游标、批次数量或权限范围无效时抛出。</exception>
+    public MessageSyncBatch GetBatch(
+        long afterSequence,
+        CredentialScope scope,
+        int batchSize = MessageLimits.MaximumBatchSize
+    )
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        return GetBatchCore(afterSequence, batchSize, scope);
+    }
+
+    /// <summary>
+    /// 读取首次订阅可见的最新一批消息，并将初始游标定位到当前消息序列末尾。
+    /// </summary>
+    /// <param name="scope">订阅凭据的频道和标签范围。</param>
+    /// <param name="batchSize">首次同步数量，范围为 1 至协议上限。</param>
+    /// <returns>按序列升序排列的最新消息；更早历史不会通过该批次自动补齐。</returns>
+    /// <exception cref="MessageValidationException">批次数量或权限范围无效时抛出。</exception>
+    public MessageSyncBatch GetLatestBatch(
+        CredentialScope scope,
+        int batchSize = MessageLimits.MaximumBatchSize
+    )
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        if (batchSize is < 1 or > MessageLimits.MaximumBatchSize)
+        {
+            throw new MessageValidationException(
+                "invalid_batch_size",
+                "单批同步消息数量必须介于 1 至 100 条。"
+            );
+        }
+
+        using var connection = OpenConnection();
+        List<MessageDbRow> rows = connection
+            .Query<MessageDbRow>(
+                """
+                SELECT sequence AS Sequence,
+                       id AS Id,
+                       channel_id AS ChannelId,
+                       content_type AS ContentType,
+                       content AS Content,
+                       tags_json AS TagsJson,
+                       created_at_unix_ms AS CreatedAtUnixMs
+                FROM messages
+                WHERE (
+                    @AllChannels = 1
+                    OR channel_id IN (SELECT value FROM json_each(@ChannelIdsJson))
+                )
+                AND (
+                    @AllTags = 1
+                    OR (
+                        @IncludeUncategorized = 1
+                        AND json_array_length(tags_json) = 0
+                    )
+                    OR EXISTS (
+                        SELECT 1
+                        FROM json_each(messages.tags_json) AS message_tag
+                        WHERE message_tag.value IN (SELECT value FROM json_each(@TagIdsJson))
+                    )
+                )
+                ORDER BY sequence DESC
+                LIMIT @BatchSize;
+                """,
+                new
+                {
+                    scope.AllChannels,
+                    scope.AllTags,
+                    ChannelIdsJson = JsonSerializer.Serialize(
+                        scope.ChannelIds.Order(StringComparer.Ordinal).ToArray()
+                    ),
+                    TagIdsJson = JsonSerializer.Serialize(
+                        scope.TagIds.Order(StringComparer.Ordinal).ToArray()
+                    ),
+                    IncludeUncategorized = scope.TagIds.Contains(MessageLimits.UncategorizedTagId),
+                    BatchSize = batchSize,
+                }
+            )
+            .AsList();
+        rows.Reverse();
+        long latestSequence = connection.ExecuteScalar<long>(
+            "SELECT COALESCE(MAX(sequence), 0) FROM messages;"
+        );
+
+        return new MessageSyncBatch
+        {
+            Messages = rows.Select(Map).ToArray(),
+            NextCursor = latestSequence,
+            HasMore = false,
+        };
+    }
+
+    /// <summary>
+    /// 删除早于保留期限的消息，并通过外键级联清除其幂等记录。
+    /// </summary>
+    /// <param name="createdBefore">保留截止 UTC 时间。</param>
+    /// <returns>本次删除的消息记录数量。</returns>
+    public int DeleteMessagesCreatedBefore(DateTimeOffset createdBefore)
+    {
+        using var connection = OpenConnection();
+        return connection.Execute(
+            "DELETE FROM messages WHERE created_at_unix_ms < @Cutoff;",
+            new { Cutoff = createdBefore.ToUnixTimeMilliseconds() }
+        );
+    }
+
+    /// <summary>
+    /// 执行共用的游标、批量范围和可见性检查。
+    /// </summary>
+    /// <param name="afterSequence">上次成功提交的独占游标。</param>
+    /// <param name="batchSize">请求的消息数量。</param>
+    /// <param name="scope">可选的订阅权限；null 表示读取全部消息。</param>
+    /// <returns>下一批消息及其游标。</returns>
+    private MessageSyncBatch GetBatchCore(long afterSequence, int batchSize, CredentialScope? scope)
+    {
         if (afterSequence < 0)
         {
             throw new MessageValidationException("invalid_cursor", "同步游标不能为负数。");
@@ -249,10 +373,44 @@ public sealed class MessageStore
                        created_at_unix_ms AS CreatedAtUnixMs
                 FROM messages
                 WHERE sequence > @AfterSequence
+                  AND (
+                      @AllChannels = 1
+                      OR channel_id IN (SELECT value FROM json_each(@ChannelIdsJson))
+                  )
+                  AND (
+                      @AllTags = 1
+                      OR (
+                          @IncludeUncategorized = 1
+                          AND json_array_length(tags_json) = 0
+                      )
+                      OR EXISTS (
+                          SELECT 1
+                          FROM json_each(messages.tags_json) AS message_tag
+                          WHERE message_tag.value IN (SELECT value FROM json_each(@TagIdsJson))
+                      )
+                  )
                 ORDER BY sequence
                 LIMIT @FetchLimit;
                 """,
-                new { AfterSequence = afterSequence, FetchLimit = batchSize + 1 }
+                new
+                {
+                    AfterSequence = afterSequence,
+                    FetchLimit = batchSize + 1,
+                    AllChannels = scope?.AllChannels ?? true,
+                    AllTags = scope?.AllTags ?? true,
+                    ChannelIdsJson = JsonSerializer.Serialize(
+                        scope is null
+                            ? Array.Empty<string>()
+                            : scope.ChannelIds.Order(StringComparer.Ordinal).ToArray()
+                    ),
+                    TagIdsJson = JsonSerializer.Serialize(
+                        scope is null
+                            ? Array.Empty<string>()
+                            : scope.TagIds.Order(StringComparer.Ordinal).ToArray()
+                    ),
+                    IncludeUncategorized = scope?.TagIds.Contains(MessageLimits.UncategorizedTagId)
+                        ?? false,
+                }
             )
             .AsList();
 
@@ -263,10 +421,19 @@ public sealed class MessageStore
         }
 
         MessageEnvelope[] messages = rows.Select(Map).ToArray();
+        long cursor = messages.Length == 0 ? afterSequence : messages[^1].Sequence;
+        if (scope is not null && messages.Length == 0)
+        {
+            long latestSequence = connection.ExecuteScalar<long>(
+                "SELECT COALESCE(MAX(sequence), 0) FROM messages;"
+            );
+            cursor = Math.Max(afterSequence, latestSequence);
+        }
+
         return new MessageSyncBatch
         {
             Messages = messages,
-            NextCursor = messages.Length == 0 ? afterSequence : messages[^1].Sequence,
+            NextCursor = cursor,
             HasMore = hasMore,
         };
     }
