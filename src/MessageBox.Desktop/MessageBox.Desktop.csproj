@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -17,5 +17,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MessageBox.Core\MessageBox.Core.csproj" />
+    <ProjectReference Include="..\MessageBox.Rendering\MessageBox.Rendering.csproj" />
   </ItemGroup>
 </Project>
