@@ -1,4 +1,5 @@
-﻿using System.Runtime.Versioning;
+﻿using System.Collections.ObjectModel;
+using System.Runtime.Versioning;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using MessageBox.Core.Client;
@@ -73,6 +74,16 @@ internal sealed class MainWindow : Window
     /// 保存当前可见数量，连接状态更新时不重新绑定消息列表。
     /// </summary>
     private int _visibleCount;
+
+    /// <summary>
+    /// 消息列表绑定的可变集合；新消息以增量方式追加，避免重置虚拟列表的行高缓存和滚动位置。
+    /// </summary>
+    private ObservableCollection<CachedMessage> _messageItems = [];
+
+    /// <summary>
+    /// 批量全选或反选期间为 true，用于抑制单个筛选开关的刷新回调。
+    /// </summary>
+    private bool _bulkFiltering;
 
     /// <summary>
     /// 获取标题栏显示的当前导航名称。
@@ -633,7 +644,7 @@ internal sealed class MainWindow : Window
             BuildFilters(false);
         }
         if (directoryChanged || messagesChanged)
-            LoadMessages();
+            LoadMessages(IsAtLatest());
         else
             UpdateStatus();
     }
@@ -645,6 +656,8 @@ internal sealed class MainWindow : Window
     private void BuildFilters(bool reset)
     {
         _filters.Clear();
+        List<(CheckBox Box, string Key)> channelBoxes = [];
+        List<(CheckBox Box, string Key)> tagBoxes = [];
         if (reset)
         {
             _enabledTags.Clear();
@@ -676,21 +689,27 @@ internal sealed class MainWindow : Window
                 .DistinctBy(channel => channel.Key)
                 .ToArray();
         }
+        if (channels.Length > 1)
+            _filters.Add(
+                FilterGroupActions(L.T("频道", "Channels"), channelBoxes, _enabledChannels)
+            );
         foreach ((string key, string name) in channels)
         {
             if (!_knownChannels.Contains(key))
                 _enabledChannels.Add(key);
-            _filters.Add(
-                FilterCheckBox(name, _enabledChannels.Contains(key))
-                    .OnCheckedChanged(value =>
-                    {
-                        if (value)
-                            _enabledChannels.Add(key);
-                        else
-                            _enabledChannels.Remove(key);
-                        LoadMessages();
-                    })
-            );
+            CheckBox box = FilterCheckBox(name, _enabledChannels.Contains(key))
+                .OnCheckedChanged(value =>
+                {
+                    if (_bulkFiltering)
+                        return;
+                    if (value)
+                        _enabledChannels.Add(key);
+                    else
+                        _enabledChannels.Remove(key);
+                    LoadMessages();
+                });
+            channelBoxes.Add((box, key));
+            _filters.Add(box);
         }
         _knownChannels.Clear();
         _knownChannels.UnionWith(channels.Select(channel => channel.Key));
@@ -700,21 +719,24 @@ internal sealed class MainWindow : Window
             .Append((Id: MessageLimits.UncategorizedTagId, Name: L.T("未分类", "Uncategorized")))
             .DistinctBy(tag => tag.Id)
             .ToArray();
+        _filters.Add(FilterGroupActions(L.T("标签", "Tags"), tagBoxes, _enabledTags));
         foreach ((string id, string name) in tags)
         {
             if (!_knownTags.Contains(id))
                 _enabledTags.Add(id);
-            _filters.Add(
-                FilterCheckBox(name, _enabledTags.Contains(id))
-                    .OnCheckedChanged(value =>
-                    {
-                        if (value)
-                            _enabledTags.Add(id);
-                        else
-                            _enabledTags.Remove(id);
-                        LoadMessages();
-                    })
-            );
+            CheckBox box = FilterCheckBox(name, _enabledTags.Contains(id))
+                .OnCheckedChanged(value =>
+                {
+                    if (_bulkFiltering)
+                        return;
+                    if (value)
+                        _enabledTags.Add(id);
+                    else
+                        _enabledTags.Remove(id);
+                    LoadMessages();
+                });
+            tagBoxes.Add((box, id));
+            _filters.Add(box);
         }
         _knownTags.Clear();
         _knownTags.UnionWith(tags.Select(tag => tag.Id));
@@ -731,9 +753,94 @@ internal sealed class MainWindow : Window
         new CheckBox().Content(label).IsChecked(isChecked).Margin(0, 0, 12, 4);
 
     /// <summary>
-    /// 以当前导航、频道与标签条件刷新虚拟列表，不生成每条消息的视图对象。
+    /// 创建一组筛选开关前的分组标题与「全选」「反选」按钮。
     /// </summary>
-    private void LoadMessages()
+    /// <param name="label">分组名称。</param>
+    /// <param name="boxes">该组复选框及其键，按钮点击时已填充完毕。</param>
+    /// <param name="enabled">该组启用键集合。</param>
+    /// <returns>分组操作区。</returns>
+    private StackPanel FilterGroupActions(
+        string label,
+        List<(CheckBox Box, string Key)> boxes,
+        HashSet<string> enabled
+    ) =>
+        new StackPanel()
+            .Horizontal()
+            .Spacing(4)
+            .Margin(0, 0, 8, 4)
+            .Children(
+                MessageRenderer.MutedText(label).CenterVertical(),
+                FilterActionButton(L.T("全选", "All"), () =>
+                    ApplyBulkFilter(boxes, enabled, _ => true)
+                ),
+                FilterActionButton(L.T("反选", "Invert"), () =>
+                    ApplyBulkFilter(boxes, enabled, key => !enabled.Contains(key))
+                )
+            );
+
+    /// <summary>
+    /// 创建筛选分组中的紧凑按钮。
+    /// </summary>
+    /// <param name="text">按钮文本。</param>
+    /// <param name="onClick">点击操作。</param>
+    /// <returns>按钮。</returns>
+    private static Button FilterActionButton(string text, Action onClick) =>
+        new Button()
+            .Content(text)
+            .Padding(new Thickness(8, 1, 8, 1))
+            .CenterVertical()
+            .OnClick(onClick);
+
+    /// <summary>
+    /// 批量设置一组筛选开关，期间抑制单个开关回调，最后只刷新一次消息列表。
+    /// </summary>
+    /// <param name="boxes">该组复选框及其键。</param>
+    /// <param name="enabled">该组启用键集合。</param>
+    /// <param name="select">根据当前状态计算每个键的新状态。</param>
+    private void ApplyBulkFilter(
+        List<(CheckBox Box, string Key)> boxes,
+        HashSet<string> enabled,
+        Func<string, bool> select
+    )
+    {
+        bool[] next = boxes.Select(item => select(item.Key)).ToArray();
+        _bulkFiltering = true;
+        try
+        {
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                if (next[i])
+                    enabled.Add(boxes[i].Key);
+                else
+                    enabled.Remove(boxes[i].Key);
+                boxes[i].Box.IsChecked = next[i];
+            }
+        }
+        finally
+        {
+            _bulkFiltering = false;
+        }
+        LoadMessages();
+    }
+
+    /// <summary>
+    /// 判断消息列表是否停留在最新消息处：列表为空，或最后一条消息至少部分可见。
+    /// </summary>
+    /// <returns>新消息到达时是否应继续贴底。</returns>
+    private bool IsAtLatest()
+    {
+        if (_visibleCount == 0)
+            return true;
+        if (!_messages.TryGetItemBounds(_visibleCount - 1, out Rect last))
+            return false;
+        return last.Y < _messages.Bounds.Bottom;
+    }
+
+    /// <summary>
+    /// 以当前导航、频道与标签条件刷新虚拟列表，不生成每条消息的视图对象；按时间正序排列，最新消息在底部。
+    /// </summary>
+    /// <param name="scrollToLatest">刷新后是否滚动到最新消息；用户向上翻阅时保持位置。</param>
+    private void LoadMessages(bool scrollToLatest = true)
     {
         IReadOnlyList<CachedMessage> cached = _state.Store.GetMessages(
             _selected.SubscriptionId,
@@ -751,16 +858,69 @@ internal sealed class MainWindow : Window
                         : item.Message.Tags.Any(_enabledTags.Contains)
                 )
             )
+            .Reverse()
             .ToArray();
-        _messages.Items(
-            visible,
-            item => item.Message.Content,
-            item => $"{item.StationId}/{item.Message.Id}"
-        );
+        if (!TryApplyIncremental(visible))
+        {
+            string? anchor = scrollToLatest ? null : FirstVisibleKey();
+            _messageItems = new ObservableCollection<CachedMessage>(visible);
+            _messages.Items(_messageItems, item => item.Message.Content, MessageKey);
+            // 重新绑定会丢弃行高缓存，不跟随最新消息时按原先顶部可见的消息重新定位。
+            if (anchor is not null && visible.Length > 0)
+            {
+                int index = Array.FindIndex(visible, item => MessageKey(item) == anchor);
+                _messages.ScrollIntoView(index < 0 ? visible.Length - 1 : index);
+            }
+        }
         _visible = visible;
         _visibleCount = visible.Length;
+        if (scrollToLatest && visible.Length > 0)
+            _messages.ScrollIntoView(visible.Length - 1);
         UpdateStatus();
     }
+
+    /// <summary>
+    /// 当新列表只是在当前列表末尾追加了新消息时，增量追加到绑定集合，保留虚拟列表已测量的行高与用户滚动位置。
+    /// 删除类变化不走增量：MewUI 0.22.1 移除已实现的行后布局会越界，因此整体重新绑定。
+    /// </summary>
+    /// <param name="visible">新的可见消息（时间正序）。</param>
+    /// <returns>是否已增量应用；返回 false 时需整体重新绑定。</returns>
+    private bool TryApplyIncremental(CachedMessage[] visible)
+    {
+        int count = _messageItems.Count;
+        if (count == 0 || visible.Length < count)
+            return false;
+        for (int i = 0; i < count; i++)
+        {
+            if (MessageKey(_messageItems[i]) != MessageKey(visible[i]))
+                return false;
+        }
+        for (int i = count; i < visible.Length; i++)
+            _messageItems.Add(visible[i]);
+        return true;
+    }
+
+    /// <summary>
+    /// 查找当前视口顶部第一条可见消息的键。
+    /// </summary>
+    /// <returns>消息键；列表为空或尚未布局时为 null。</returns>
+    private string? FirstVisibleKey()
+    {
+        double top = _messages.Bounds.Y;
+        for (int i = 0; i < _messageItems.Count; i++)
+        {
+            if (_messages.TryGetItemBounds(i, out Rect bounds) && bounds.Bottom > top)
+                return MessageKey(_messageItems[i]);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 生成消息在虚拟列表中的稳定键。
+    /// </summary>
+    /// <param name="item">本地缓存消息。</param>
+    /// <returns>站点与消息标识组合键。</returns>
+    private static string MessageKey(CachedMessage item) => $"{item.StationId}/{item.Message.Id}";
 
     /// <summary>
     /// 仅更新状态文本，不重置虚拟列表与用户滚动位置。
