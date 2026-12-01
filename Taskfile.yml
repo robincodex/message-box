@@ -26,6 +26,16 @@ tasks:
     cmds:
       - dotnet run --project "src\MessageBox.Previewer\MessageBox.Previewer.csproj"
 
+  db:
+    desc: 重建开发数据库并写入测试频道、标签、订阅凭据与历史消息（需先停止消息站）
+    cmds:
+      - dotnet run --project "tools\MessageBox.DevTools\MessageBox.DevTools.csproj" -- db
+
+  send:
+    desc: 每 5 秒向开发消息站发送一轮全部格式的示例消息，共 10 轮
+    cmds:
+      - dotnet run --project "tools\MessageBox.DevTools\MessageBox.DevTools.csproj" -- send
+
   build:
     desc: 构建解决方案
     cmds:
