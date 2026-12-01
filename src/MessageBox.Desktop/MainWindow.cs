@@ -1,23 +1,38 @@
 using System.Runtime.Versioning;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
-using Aprillz.MewUI.Markdown;
 using MessageBox.Core.Client;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Validation;
+using MessageBox.Rendering;
 
 namespace MessageBox.Desktop;
 
 /// <summary>
-/// 显示按订阅和频道组织的本地消息，使用可变高度虚拟列表呈现 Markdown。
+/// 以类似 Discord 的两栏无间隔布局显示订阅、频道与消息，消息使用可变高度虚拟列表渲染。
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class MainWindow : Window
 {
     /// <summary>
+    /// 顶部标题栏与底部栏的高度。
+    /// </summary>
+    private const double BarHeight = 48;
+
+    /// <summary>
     /// 获取应用拥有的缓存与同步服务。
     /// </summary>
     private readonly DesktopState _state;
+
+    /// <summary>
+    /// 获取共享的远程图片加载器，窗口关闭时释放。
+    /// </summary>
+    private readonly RemoteImageLoader _images = new();
+
+    /// <summary>
+    /// 获取消息正文渲染器。
+    /// </summary>
+    private readonly MessageRenderer _renderer;
 
     /// <summary>
     /// 获取右侧消息列表，模板仅创建可见项。
@@ -50,7 +65,7 @@ internal sealed class MainWindow : Window
     private int _visibleCount;
 
     /// <summary>
-    /// 获取标题和同步状态的长期绑定值。
+    /// 获取标题栏显示的当前导航名称。
     /// </summary>
     private readonly ObservableValue<string> _heading = new("总览");
 
@@ -58,6 +73,11 @@ internal sealed class MainWindow : Window
     /// 获取当前可见消息数或空状态提示。
     /// </summary>
     private readonly ObservableValue<string> _status = new("添加订阅以接收消息");
+
+    /// <summary>
+    /// 获取主题按钮上显示的当前主题模式。
+    /// </summary>
+    private readonly ObservableValue<string> _themeLabel = new("主题：跟随系统");
 
     /// <summary>
     /// 获取当前导航项。
@@ -76,18 +96,23 @@ internal sealed class MainWindow : Window
     public MainWindow(DesktopState state)
     {
         _state = state;
+        _renderer = new MessageRenderer(_images);
         this.Resizable(1100, 760, minWidth: 760, minHeight: 520);
         this.OnLoaded(() =>
         {
             Refresh(true, true);
             _state.Start();
         });
-        this.OnClosed(() => _state.Changed -= Refresh);
+        this.OnClosed(() =>
+        {
+            _state.Changed -= Refresh;
+            _images.Dispose();
+        });
         _state.Changed += Refresh;
     }
 
     /// <summary>
-    /// 构建导航、消息区与筛选栏；不在可重建的布局阶段发起网络操作。
+    /// 构建侧栏、标题栏、消息区与筛选栏；各区域紧贴，仅以背景深浅区分。不在可重建的布局阶段发起网络操作。
     /// </summary>
     protected override void OnBuild()
     {
@@ -95,7 +120,10 @@ internal sealed class MainWindow : Window
         _navigation = new ListBox();
         _filters = new WrapPanel();
         _navigation
-            .ItemHeight(42)
+            .ItemHeight(34)
+            .ItemPadding(new Thickness(10, 0, 10, 0))
+            .BorderThickness(0)
+            .WithTheme((theme, list) => list.Background(SidebarColor(theme)))
             .OnSelectionChanged(item =>
             {
                 if (_refreshing || item is not NavigationEntry entry)
@@ -107,99 +135,181 @@ internal sealed class MainWindow : Window
             });
         _messages
             .VariableHeightPresenter()
-            .ItemPadding(new Thickness(6))
+            .ItemPadding(new Thickness(0))
+            .BorderThickness(0)
+            .WithTheme((theme, list) => list.Background(theme.Palette.WindowBackground))
+            .OnSelectionChanged(item =>
+            {
+                // 消息行只用于阅读，点击后不保留选中高亮。
+                if (item is not null)
+                    _messages.ClearSelection();
+            })
             .ItemTemplate<CachedMessage>(
                 build: context =>
                     new StackPanel()
                         .Vertical()
-                        .Spacing(8)
-                        .Margin(12)
+                        .Spacing(4)
+                        .Padding(new Thickness(16, 8, 16, 8))
                         .Children(
-                            new TextBlock().Register(context, "meta").FontSize(12),
-                            new MarkdownPresenter()
-                                .Register(context, "body")
-                                .Options(new MarkdownOptions { UseHtmlFormatting = false })
-                                .OnParseFailed(error =>
-                                    _status.Value = $"正文解析失败：{error.Message}"
-                                )
+                            new StackPanel()
+                                .Horizontal()
+                                .Spacing(8)
+                                .Children(
+                                    new TextBlock().Register(context, "channel").SemiBold(),
+                                    MessageRenderer
+                                        .MutedText("", 12)
+                                        .Register(context, "time")
+                                        .CenterVertical(),
+                                    MessageRenderer
+                                        .MutedText("", 12)
+                                        .Register(context, "tags")
+                                        .CenterVertical()
+                                ),
+                            new Border().Register(context, "body")
                         ),
                 bind: (_, item, _, context) =>
                 {
                     MessageEnvelope message = item.Message;
-                    context.Get<TextBlock>("meta").Text =
-                        $"# {message.ChannelId}   {message.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}   {string.Join(", ", message.Tags)}";
-                    context.Get<MarkdownPresenter>("body").Markdown = message.Content;
+                    context.Get<TextBlock>("channel").Text = $"# {ChannelName(item)}";
+                    context.Get<TextBlock>("time").Text =
+                        $"{message.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+                    context.Get<TextBlock>("tags").Text =
+                        message.Tags.Count == 0
+                            ? ""
+                            : string.Join("  ", message.Tags.Select(tag => $"🏷 {tag}"));
+                    context
+                        .Get<Border>("body")
+                        .Child(_renderer.Render(message.ContentType, message.Content));
                 }
             );
+        var sidebarPanel = new DockPanel().Children(
+            new Border()
+                .Height(BarHeight)
+                .Padding(new Thickness(16, 0, 16, 0))
+                .WithTheme(
+                    (theme, border) =>
+                        border
+                            .BorderBrush(DividerColor(theme))
+                            .BorderThickness(new Thickness(0, 0, 0, 1))
+                )
+                .DockTop()
+                .Child(new TextBlock().Text("消息盒子").FontSize(16).Bold().CenterVertical()),
+            new Border()
+                .Padding(new Thickness(8))
+                .WithTheme((theme, border) => border.Background(FooterColor(theme)))
+                .DockBottom()
+                .Child(
+                    new Button().Content("＋ 添加订阅").StretchHorizontal().OnClick(AddSubscription)
+                ),
+            _navigation
+        );
+        var sidebar = new Border()
+            .WithTheme((theme, border) => border.Background(SidebarColor(theme)))
+            .Child(sidebarPanel);
+        var header = new Border()
+            .Height(BarHeight)
+            .Padding(new Thickness(16, 0, 12, 0))
+            .WithTheme(
+                (theme, border) =>
+                    border
+                        .BorderBrush(DividerColor(theme))
+                        .BorderThickness(new Thickness(0, 0, 0, 1))
+            )
+            .DockTop()
+            .Child(
+                new Grid()
+                    .Columns("auto,*,auto")
+                    .Spacing(12)
+                    .Children(
+                        new TextBlock().BindText(_heading).FontSize(16).Bold().CenterVertical(),
+                        MessageRenderer
+                            .MutedText("", 12)
+                            .BindText(_status)
+                            .Column(1)
+                            .CenterVertical(),
+                        new Button()
+                            .BindContent(_themeLabel)
+                            .Column(2)
+                            .CenterVertical()
+                            .OnClick(CycleTheme)
+                    )
+            );
+        var footer = new Border()
+            .Padding(new Thickness(16, 8, 16, 8))
+            .WithTheme(
+                (theme, border) =>
+                    border
+                        .Background(SidebarColor(theme))
+                        .BorderBrush(DividerColor(theme))
+                        .BorderThickness(new Thickness(0, 1, 0, 0))
+            )
+            .DockBottom()
+            .Child(_filters);
         this.Title("消息盒子")
             .Content(
                 ThemedSurface(
                     new Grid()
-                        .Columns("250,*")
-                        .Margin(16)
-                        .Spacing(16)
+                        .Columns("240,*")
                         .Children(
-                            new DockPanel()
-                                .Spacing(14)
-                                .Children(
-                                    new TextBlock().Text("消息盒子").FontSize(22).Bold().DockTop(),
-                                    new Button()
-                                        .Content("添加订阅")
-                                        .OnClick(AddSubscription)
-                                        .DockBottom(),
-                                    _navigation
-                                ),
-                            new DockPanel()
-                                .Column(1)
-                                .Spacing(12)
-                                .Children(
-                                    new StackPanel()
-                                        .Vertical()
-                                        .Spacing(10)
-                                        .DockTop()
-                                        .Children(
-                                            new TextBlock().BindText(_heading).FontSize(20).Bold(),
-                                            new StackPanel()
-                                                .Horizontal()
-                                                .Spacing(8)
-                                                .Children(
-                                                    new Button()
-                                                        .Content("跟随系统")
-                                                        .OnClick(() =>
-                                                            Application.Current.SetThemeMode(
-                                                                ThemeVariant.System
-                                                            )
-                                                        ),
-                                                    new Button()
-                                                        .Content("浅色")
-                                                        .OnClick(() =>
-                                                            Application.Current.SetThemeMode(
-                                                                ThemeVariant.Light
-                                                            )
-                                                        ),
-                                                    new Button()
-                                                        .Content("深色")
-                                                        .OnClick(() =>
-                                                            Application.Current.SetThemeMode(
-                                                                ThemeVariant.Dark
-                                                            )
-                                                        )
-                                                )
-                                        ),
-                                    new StackPanel()
-                                        .Vertical()
-                                        .Spacing(10)
-                                        .DockBottom()
-                                        .Children(
-                                            _filters,
-                                            new TextBlock().BindText(_status).FontSize(12)
-                                        ),
-                                    _messages
-                                )
+                            sidebar,
+                            new DockPanel().Column(1).Children(header, footer, _messages)
                         )
                 )
             );
     }
+
+    /// <summary>
+    /// 按“跟随系统 → 浅色 → 深色”循环切换主题。
+    /// </summary>
+    private void CycleTheme()
+    {
+        (ThemeVariant next, string label) = _themeLabel.Value switch
+        {
+            "主题：跟随系统" => (ThemeVariant.Light, "主题：浅色"),
+            "主题：浅色" => (ThemeVariant.Dark, "主题：深色"),
+            _ => (ThemeVariant.System, "主题：跟随系统"),
+        };
+        Application.Current.SetThemeMode(next);
+        _themeLabel.Value = label;
+    }
+
+    /// <summary>
+    /// 查找消息所属频道的显示名称，找不到时使用频道标识。
+    /// </summary>
+    /// <param name="item">缓存消息。</param>
+    /// <returns>频道名称。</returns>
+    private string ChannelName(CachedMessage item) =>
+        _state
+            .Store.GetSubscriptions()
+            .Where(subscription => subscription.Info.StationId == item.StationId)
+            .SelectMany(subscription => subscription.Info.Channels)
+            .FirstOrDefault(channel => channel.Id == item.Message.ChannelId)
+            ?.Name
+        ?? item.Message.ChannelId;
+
+    /// <summary>
+    /// 计算侧栏和底部栏背景：比消息区略深。
+    /// </summary>
+    /// <param name="theme">当前主题。</param>
+    /// <returns>背景色。</returns>
+    private static Color SidebarColor(Theme theme) =>
+        theme.Palette.WindowBackground.Lerp(Color.Black, theme.IsDark ? 0.22 : 0.035);
+
+    /// <summary>
+    /// 计算侧栏底部操作区背景：比侧栏更深。
+    /// </summary>
+    /// <param name="theme">当前主题。</param>
+    /// <returns>背景色。</returns>
+    private static Color FooterColor(Theme theme) =>
+        theme.Palette.WindowBackground.Lerp(Color.Black, theme.IsDark ? 0.32 : 0.07);
+
+    /// <summary>
+    /// 计算栏目之间的细分隔线颜色。
+    /// </summary>
+    /// <param name="theme">当前主题。</param>
+    /// <returns>分隔线颜色。</returns>
+    private static Color DividerColor(Theme theme) =>
+        theme.Palette.WindowBackground.Lerp(Color.Black, theme.IsDark ? 0.4 : 0.1);
 
     /// <summary>
     /// 用铺满窗口的主题背景包裹内容；主题切换时整块区域失效，避免保留渲染只重绘控件区域导致窗口边距残留旧主题颜色。
