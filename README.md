@@ -44,4 +44,42 @@ Invoke-RestMethod http://localhost:5278/v1/messages -Method Post `
     -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
 ```
 
-在管理页创建订阅凭据后再连接客户端。发布凭据不能用于订阅。
+## 订阅与桌面客户端
+
+1. 在管理页维护频道、标签，并签发用途为「订阅」的凭据。
+2. 复制签发后仅显示一次的订阅链接，在桌面客户端点击「添加订阅」。
+3. 预览授权频道和标签，确认本地订阅名称后添加。
+
+链接格式为 `https://消息站地址/subscribe#token=订阅令牌`，令牌放在 URI
+片段中，不会随打开说明页的普通 HTTP 请求发送；它仍是访问凭据，请勿公开分享。
+支持反向代理路径前缀；代理需要把此前缀下的 HTTP 和 WebSocket 请求一起转发。
+管理网页目前部署在站点根路径。除本机调试外应使用 HTTPS。
+发布凭据不能用于订阅。
+
+当前 Windows 客户端使用 MewUI / Markdown 0.22.1，提供：
+
+- 订阅和频道导航、总览去重、标签筛选及可变高度虚拟消息列表。
+- 首次同步授权范围内最近 100 条；之后按持久化游标补发，每批最多 100 条。
+- 独立订阅连接、暂时断线自动重试；订阅撤销后停止同步但保留已下载消息。
+- 跟随系统、浅色和深色主题切换，以及单实例运行。
+
+本地数据保存在 `%LOCALAPPDATA%\MessageBox\client.db`。
+订阅令牌使用 Windows DPAPI 绑定当前用户加密；消息正文不加密。
+本地缓存按接收时间保留 90 天，启动时清理；与消息站默认保留 30 天相互独立。
+Markdown 不启用原始 HTML，目前不加载远程图片，图片只显示替代文本。
+
+桌面端仍处于初版阶段，尚未实现系统通知、托盘、开机启动、字体设置、
+主题持久化、中英文切换、可配置本地保留期限、总览频道筛选、卡片消息和独立预览器。
+当前关闭窗口会直接退出，不会最小化到托盘。
+
+## Windows Native AOT 发布
+
+需要 Visual Studio C++ 桌面开发工具与 Windows SDK。在仓库根目录执行：
+
+```powershell
+dotnet publish src\MessageBox.Desktop\MessageBox.Desktop.csproj -c Release -r win-x64 -o artifacts\desktop
+```
+
+发布目录中的 `MessageBox.Desktop.exe` 可直接运行。首次同步、实时推送、
+多订阅去重、离线补发、缓存重开与 DPAPI 已使用相同 Core 代码的原生验收程序验证；
+桌面窗口已验证启动，订阅弹窗交互和实际虚拟列表滚动仍需人工验收。

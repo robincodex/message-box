@@ -12,6 +12,7 @@
     <PackageReference Include="Aprillz.MewUI.Markdown" Version="0.22.1" />
     <PackageReference Include="Aprillz.MewUI.Windows" Version="0.22.1" />
     <PackageReference Include="Dapper.AOT" Version="1.1.0" ExcludeAssets="analyzers" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
   </ItemGroup>
 
   <ItemGroup>
