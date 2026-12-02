@@ -53,6 +53,9 @@ public sealed class ClientStore : IImageCache
         );
         CREATE INDEX IF NOT EXISTS ix_client_image_urls_sha1 ON client_image_urls(sha1);
         CREATE INDEX IF NOT EXISTS ix_client_message_images_sha1 ON client_message_images(sha1);
+        CREATE TABLE IF NOT EXISTS client_station_logos (
+            station_id TEXT PRIMARY KEY, sha1 TEXT NOT NULL, data BLOB NOT NULL
+        );
         """;
 
     /// <summary>
@@ -551,6 +554,45 @@ public sealed class ClientStore : IImageCache
         );
         transaction.Commit();
         return deleted;
+    }
+
+    /// <summary>
+    /// 读取消息站 logo 缓存。
+    /// </summary>
+    /// <param name="stationId">消息站标识。</param>
+    /// <returns>已缓存的 logo；尚未下载时返回 null。</returns>
+    public CachedImage? GetStationLogo(string stationId)
+    {
+        using var connection = Open();
+        ClientImageRow? row = connection.QuerySingleOrDefault<ClientImageRow>(
+            "SELECT sha1 AS Sha1, data AS Data FROM client_station_logos WHERE station_id = @StationId;",
+            new { StationId = stationId }
+        );
+        return row is null ? null : new CachedImage(row.Sha1, row.Data);
+    }
+
+    /// <summary>
+    /// 校验并保存消息站 logo，替换该站之前的缓存。
+    /// </summary>
+    /// <param name="stationId">消息站标识。</param>
+    /// <param name="data">下载的 logo 字节。</param>
+    /// <returns>保存内容的 SHA1。</returns>
+    /// <exception cref="Validation.MessageValidationException">内容不是受支持的 logo 时抛出。</exception>
+    public string SaveStationLogo(string stationId, byte[] data)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stationId);
+        StationLogo logo = StationLogo.Create(data);
+        using var connection = Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO client_station_logos (station_id, sha1, data) VALUES ($station, $sha1, $data)
+            ON CONFLICT (station_id) DO UPDATE SET sha1 = excluded.sha1, data = excluded.data;
+            """;
+        command.Parameters.AddWithValue("$station", stationId);
+        command.Parameters.AddWithValue("$sha1", logo.Sha1);
+        command.Parameters.Add("$data", SqliteType.Blob).Value = logo.Data;
+        command.ExecuteNonQuery();
+        return logo.Sha1;
     }
 
     /// <summary>

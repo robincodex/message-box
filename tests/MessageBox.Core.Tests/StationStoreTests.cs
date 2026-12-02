@@ -43,6 +43,61 @@ public sealed class StationStoreTests
     }
 
     /// <summary>
+    /// 验证上传 logo 会替换旧 logo 并在设置中暴露摘要，清除后恢复默认图标。
+    /// </summary>
+    [Fact]
+    public void Logo_UploadReplacesAndClearRestoresDefault()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        byte[] jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 4, 5];
+
+        Assert.Null(station.GetSettings().LogoSha1);
+        station.SetLogo(png);
+        station.SetLogo(jpeg);
+        var reopened = new StationStore(fixture.DatabasePath, fixture.Clock);
+        StationLogo logo = reopened.GetLogo()!;
+
+        Assert.Equal(jpeg, logo.Data);
+        Assert.Equal("image/jpeg", logo.ContentType);
+        Assert.Equal("d44fbbcace19cc47f751ce78fd6699a6164a856f", logo.Sha1);
+        Assert.Equal(logo.Sha1, reopened.GetSettings().LogoSha1);
+        Assert.True(reopened.ClearLogo());
+        Assert.Null(reopened.GetLogo());
+        Assert.Null(reopened.GetSettings().LogoSha1);
+        Assert.False(reopened.ClearLogo());
+    }
+
+    /// <summary>
+    /// 验证非 PNG/JPEG、空内容和超过 512 KiB 的 logo 被拒绝，且不覆盖已有 logo。
+    /// </summary>
+    /// <param name="kind">待上传内容的种类。</param>
+    /// <param name="code">预期错误码。</param>
+    [Theory]
+    [InlineData("gif", "invalid_logo_format")]
+    [InlineData("empty", "invalid_logo_size")]
+    [InlineData("oversized", "invalid_logo_size")]
+    public void SetLogo_RejectsUnsupportedContent(string kind, string code)
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
+        station.SetLogo(png);
+        byte[] data = kind switch
+        {
+            "gif" => "GIF89a"u8.ToArray(),
+            "empty" => [],
+            _ => [.. png, .. new byte[StationLogo.MaximumBytes]],
+        };
+
+        var exception = Assert.Throws<MessageValidationException>(() => station.SetLogo(data));
+
+        Assert.Equal(code, exception.Code);
+        Assert.Equal(png, station.GetLogo()!.Data);
+    }
+
+    /// <summary>
     /// 验证默认目录仅在首次创建频道时导入，不会覆盖之后的管理员改动。
     /// </summary>
     [Fact]

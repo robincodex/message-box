@@ -14,6 +14,11 @@ public sealed class StationSettings
     /// 获取或设置站端消息保留天数。
     /// </summary>
     public int RetentionDays { get; init; }
+
+    /// <summary>
+    /// 获取或设置已上传 logo 的 SHA1；为 null 表示使用默认图标。
+    /// </summary>
+    public string? LogoSha1 { get; init; }
 }
 
 /// <summary>

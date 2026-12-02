@@ -29,6 +29,11 @@ public sealed class StationStore
         );
         INSERT OR IGNORE INTO station_settings (singleton_id, name, retention_days)
         VALUES (1, 'Message Station', 30);
+        CREATE TABLE IF NOT EXISTS station_logo (
+            singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+            data BLOB NOT NULL,
+            sha1 TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS channels (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -145,8 +150,56 @@ public sealed class StationStore
     {
         using var connection = OpenConnection();
         return connection.QuerySingle<StationSettings>(
-            "SELECT name AS Name, retention_days AS RetentionDays FROM station_settings WHERE singleton_id = 1;"
+            """
+            SELECT s.name AS Name, s.retention_days AS RetentionDays, l.sha1 AS LogoSha1
+            FROM station_settings s LEFT JOIN station_logo l ON l.singleton_id = 1
+            WHERE s.singleton_id = 1;
+            """
         );
+    }
+
+    /// <summary>
+    /// 读取管理员上传的 logo。
+    /// </summary>
+    /// <returns>已上传的 logo；未上传时返回 null，由调用方使用默认图标。</returns>
+    public StationLogo? GetLogo()
+    {
+        using var connection = OpenConnection();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT data FROM station_logo WHERE singleton_id = 1;";
+        return command.ExecuteScalar() is byte[] data ? StationLogo.Create(data) : null;
+    }
+
+    /// <summary>
+    /// 校验并替换消息站 logo。
+    /// </summary>
+    /// <param name="data">PNG 或 JPEG 原始字节。</param>
+    /// <returns>保存后的 logo。</returns>
+    /// <exception cref="MessageValidationException">内容为空、过大或格式不受支持时抛出。</exception>
+    public StationLogo SetLogo(byte[] data)
+    {
+        StationLogo logo = StationLogo.Create(data);
+        using var connection = OpenConnection();
+        // Dapper 会把 byte[] 当作列表展开，BLOB 参数需直接绑定。
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO station_logo (singleton_id, data, sha1) VALUES (1, $data, $sha1)
+            ON CONFLICT (singleton_id) DO UPDATE SET data = excluded.data, sha1 = excluded.sha1;
+            """;
+        command.Parameters.Add("$data", SqliteType.Blob).Value = logo.Data;
+        command.Parameters.AddWithValue("$sha1", logo.Sha1);
+        command.ExecuteNonQuery();
+        return logo;
+    }
+
+    /// <summary>
+    /// 删除已上传的 logo，使消息站恢复默认图标。
+    /// </summary>
+    /// <returns>原先存在上传的 logo 时返回 true。</returns>
+    public bool ClearLogo()
+    {
+        using var connection = OpenConnection();
+        return connection.Execute("DELETE FROM station_logo WHERE singleton_id = 1;") != 0;
     }
 
     /// <summary>

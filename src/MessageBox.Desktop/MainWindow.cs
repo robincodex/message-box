@@ -37,6 +37,17 @@ internal sealed class MainWindow : Window
     private readonly MessageRenderer _renderer;
 
     /// <summary>
+    /// 获取按消息站缓存的已解码 logo 及其内容摘要；摘要变化时重新解码。
+    /// </summary>
+    private readonly Dictionary<string, (string Sha1, ImageSource Source)> _logos = [];
+
+    /// <summary>
+    /// 获取内嵌的应用程序图标，主窗口和对话框共用。
+    /// </summary>
+    internal static IconSource AppIcon { get; } =
+        IconSource.FromResource<MainWindow>("MessageBox.Desktop.logo.ico");
+
+    /// <summary>
     /// 获取右侧消息列表，模板仅创建可见项。
     /// </summary>
     private MessageListBox _messages = null!;
@@ -245,6 +256,7 @@ internal sealed class MainWindow : Window
         _activation = activation;
         _images = new RemoteImageLoader(state.Store);
         _renderer = new MessageRenderer(_images);
+        Icon = AppIcon;
         this.Resizable(1100, 760, minWidth: 760, minHeight: 520);
         this.OnLoaded(() =>
         {
@@ -321,7 +333,38 @@ internal sealed class MainWindow : Window
                 SetSubscriptionSelected(entry.SubscriptionId is not null);
                 BuildFilters(true);
                 LoadMessages();
-            });
+            })
+            .ItemTemplate<NavigationEntry>(
+                build: context =>
+                    new Grid()
+                        .Columns("auto,*")
+                        .Spacing(8)
+                        .Children(
+                            new Border()
+                                .Width(22)
+                                .Height(22)
+                                .CornerRadius(6)
+                                .ClipToBounds(true)
+                                .CenterVertical()
+                                .WithTheme(
+                                    (theme, border) =>
+                                        border.Background(theme.Palette.ControlBackground)
+                                )
+                                .Register(context, "logo"),
+                            new TextBlock().Column(1).CenterVertical().Register(context, "label")
+                        ),
+                bind: (_, entry, _, context) =>
+                {
+                    var logo = context.Get<Border>("logo");
+                    var label = context.Get<TextBlock>("label");
+                    label.Text = entry.Label.Trim();
+                    logo.IsVisible = entry.StationId is not null;
+                    // 频道行没有 logo，缩进到订阅名称下方；隐藏的 logo 列仍保留列间距。
+                    label.Margin = new Thickness(entry.ChannelId is null ? 0 : 22, 0, 0, 0);
+                    if (entry.StationId is not null)
+                        logo.Child(LogoContent(entry.StationId, entry.Label));
+                }
+            );
         _messages.ScrollChanged += OnMessagesScrolled;
         _messages
             .VariableHeightPresenter()
@@ -706,6 +749,30 @@ internal sealed class MainWindow : Window
             .Child(content);
 
     /// <summary>
+    /// 创建侧栏订阅条目的 logo：已缓存时显示图片，否则显示名称首字。
+    /// </summary>
+    /// <param name="stationId">消息站标识。</param>
+    /// <param name="name">订阅名称。</param>
+    /// <returns>放入 logo 框的内容。</returns>
+    private UIElement LogoContent(string stationId, string name)
+    {
+        CachedImage? cached = _state.Store.GetStationLogo(stationId);
+        if (cached is not null)
+        {
+            if (!_logos.TryGetValue(stationId, out var decoded) || decoded.Sha1 != cached.Sha1)
+            {
+                decoded = (cached.Sha1, ImageSource.FromBytes(cached.Data));
+                _logos[stationId] = decoded;
+            }
+            return new Image().Source(decoded.Source).StretchMode(Stretch.UniformToFill);
+        }
+        string initial = name.Trim() is { Length: > 0 } trimmed
+            ? trimmed[..1].ToUpperInvariant()
+            : "?";
+        return new TextBlock().Text(initial).SemiBold().Center();
+    }
+
+    /// <summary>
     /// 重新读取本地目录，并尽量保留当前导航选择。
     /// </summary>
     /// <param name="directoryChanged">是否需要重建频道和标签目录。</param>
@@ -720,7 +787,15 @@ internal sealed class MainWindow : Window
             };
             foreach (LocalSubscription subscription in _state.Store.GetSubscriptions())
             {
-                entries.Add(new(subscription.Id, subscription.Name, subscription.Id, null));
+                entries.Add(
+                    new(
+                        subscription.Id,
+                        subscription.Name,
+                        subscription.Id,
+                        null,
+                        subscription.StationId
+                    )
+                );
                 foreach (SubscriptionChannel channel in subscription.Info.Channels)
                 {
                     entries.Add(
@@ -1262,11 +1337,13 @@ internal sealed class MainWindow : Window
 /// <param name="Label">界面显示名称。</param>
 /// <param name="SubscriptionId">为空表示总览。</param>
 /// <param name="ChannelId">为空表示全部频道。</param>
+/// <param name="StationId">订阅条目所属消息站，用于显示站点 logo；其他条目为空。</param>
 internal sealed record NavigationEntry(
     string Key,
     string Label,
     string? SubscriptionId,
-    string? ChannelId
+    string? ChannelId,
+    string? StationId = null
 );
 
 /// <summary>

@@ -74,11 +74,16 @@
   "name": "消息站名称",
   "channels": [{ "id": "builds", "name": "构建", "tags": ["ci"] }],
   "tags": [{ "id": "ci", "name": "CI" }],
-  "includesUncategorized": true
+  "includesUncategorized": true,
+  "logoSha1": "当前生效 logo 的 SHA1"
 }
 ```
 
 `stationId` 在消息站数据库内稳定，客户端用 `stationId + 消息 id` 对多个订阅收到的同一消息去重。
+
+`GET /v1/station/logo` 无需认证，返回当前 logo（PNG 或 JPEG），`ETag` 为内容 SHA1，
+支持 `If-None-Match` 返回 `304`。未上传时返回消息站内置的默认图标。桌面客户端在获取订阅信息时
+比较 `logoSha1`，变化后才重新下载并缓存。
 
 ## 同步
 
@@ -155,7 +160,9 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET/PUT /admin/api/settings` | 消息站名称与保留天数 |
+| `GET/PUT /admin/api/settings` | 消息站名称与保留天数；返回的 `logoSha1` 为 null 表示使用默认图标 |
+| `PUT /admin/api/settings/logo` | 上传 logo，请求体为原始图片，只接受 PNG 或 JPEG，最大 512 KiB，否则返回 `400 invalid_logo_format` / `invalid_logo_size` |
+| `DELETE /admin/api/settings/logo` | 恢复默认图标 |
 | `GET /admin/api/channels`、`PUT /admin/api/channels/{id}` | 列出、新建或重命名频道 |
 | `PUT /admin/api/channels/{id}/tags` | 设置频道允许的标签 |
 | `GET /admin/api/tags`、`PUT /admin/api/tags/{id}` | 列出、新建或重命名标签 |

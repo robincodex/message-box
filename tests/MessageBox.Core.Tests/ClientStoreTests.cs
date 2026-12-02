@@ -236,6 +236,32 @@ public sealed class ClientStoreTests
     }
 
     /// <summary>
+    /// 验证消息站 logo 按站点缓存，重新保存时替换旧内容，并拒绝非图片数据。
+    /// </summary>
+    [Fact]
+    public void StationLogo_IsCachedPerStationAndReplaced()
+    {
+        using var fixture = new StoreFixture();
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        byte[] first = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
+        byte[] second = [0xFF, 0xD8, 0xFF, 0xE0, 4, 5];
+
+        store.SaveStationLogo("station-a", first);
+        string sha1 = store.SaveStationLogo("station-a", second);
+        store.SaveStationLogo("station-b", first);
+
+        Assert.Equal("d44fbbcace19cc47f751ce78fd6699a6164a856f", sha1);
+        Assert.Equal(sha1, store.GetStationLogo("station-a")!.Sha1);
+        Assert.Equal(second, store.GetStationLogo("station-a")!.Data);
+        Assert.Equal(first, store.GetStationLogo("station-b")!.Data);
+        Assert.Null(store.GetStationLogo("station-c"));
+        Assert.Throws<MessageValidationException>(() =>
+            store.SaveStationLogo("station-a", "not an image"u8.ToArray())
+        );
+        Assert.Equal(second, store.GetStationLogo("station-a")!.Data);
+    }
+
+    /// <summary>
     /// 验证删除消息时清理只被这些消息引用的图片，仍被保留消息引用的图片不删除。
     /// </summary>
     [Fact]

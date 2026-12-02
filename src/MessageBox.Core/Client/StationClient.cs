@@ -75,6 +75,38 @@ public sealed class StationClient : IDisposable
     }
 
     /// <summary>
+    /// 下载消息站当前 logo。
+    /// </summary>
+    /// <param name="cancellationToken">取消下载的信号。</param>
+    /// <returns>不超过 <see cref="Storage.StationLogo.MaximumBytes"/> 的图片字节。</returns>
+    public async Task<byte[]> GetLogoAsync(CancellationToken cancellationToken)
+    {
+        using HttpResponseMessage response = await _http.GetAsync(
+            "v1/station/logo",
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken
+        );
+        response.EnsureSuccessStatusCode();
+        if (response.Content.Headers.ContentLength > Storage.StationLogo.MaximumBytes)
+        {
+            throw new InvalidDataException("消息站 logo 过大。");
+        }
+        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[16 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancellationToken)) != 0)
+        {
+            if (buffer.Length + read > Storage.StationLogo.MaximumBytes)
+            {
+                throw new InvalidDataException("消息站 logo 过大。");
+            }
+            buffer.Write(chunk, 0, read);
+        }
+        return buffer.ToArray();
+    }
+
+    /// <summary>
     /// 读取首次最近 100 条或指定游标之后的一批保留消息。
     /// </summary>
     /// <param name="after">为空表示首次同步，否则表示独占起始游标。</param>

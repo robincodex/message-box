@@ -7,7 +7,12 @@
     <PublishAot>true</PublishAot>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <MewUIBackend>Direct2D</MewUIBackend>
+    <ApplicationIcon>logo.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="logo.ico" LogicalName="MessageBox.Desktop.logo.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Aprillz.MewUI.Markdown" Version="0.22.1" />

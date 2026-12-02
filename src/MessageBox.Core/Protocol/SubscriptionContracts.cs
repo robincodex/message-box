@@ -23,6 +23,11 @@ public sealed record SubscriptionInfo
     public string Name { get; init; } = "";
 
     /// <summary>
+    /// 获取当前生效 logo 的 SHA1，客户端发现变化时从 <c>v1/station/logo</c> 重新下载。
+    /// </summary>
+    public string LogoSha1 { get; init; } = "";
+
+    /// <summary>
     /// 获取订阅可查看的频道及标签分配。
     /// </summary>
     public IReadOnlyList<SubscriptionChannel> Channels { get; init; } = [];

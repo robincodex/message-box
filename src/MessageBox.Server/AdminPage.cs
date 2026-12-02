@@ -15,6 +15,7 @@ public static class AdminPage
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <title>消息站管理</title>
+          <link rel="icon" href="/v1/station/logo">
           <style>
             :root {
               color-scheme: dark;
@@ -122,6 +123,11 @@ public static class AdminPage
             pre { overflow-wrap: anywhere; white-space: pre-wrap; font: 12px/1.8 Consolas, monospace; margin: 8px 0 16px;
               padding: 8px 12px; border-radius: 8px; background: var(--deep); border: 1px solid var(--line); }
             #settings { grid-template-columns: minmax(160px, 1fr) 160px auto; }
+            .logo-row { display: flex; align-items: center; gap: 16px; margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line); }
+            .logo-preview { width: 64px; height: 64px; flex: 0 0 auto; border-radius: 12px; object-fit: cover;
+              background: var(--slate-800); border: 1px solid var(--line); }
+            .logo-row .actions { margin-top: 8px; }
+            img.mark { padding: 0; object-fit: cover; background: var(--slate-800); }
 
             @media (max-width: 767px) {
               .shell { padding: 24px 16px 48px; }
@@ -141,7 +147,7 @@ public static class AdminPage
         <body>
           <div class="shell">
           <header class="topbar">
-            <div class="brand"><div class="mark" aria-hidden="true">#</div><div>
+            <div class="brand"><img id="brandLogo" class="mark" src="/v1/station/logo" alt=""><div>
               <h1>消息站管理</h1><p class="label">MessageBox Console</p>
             </div></div>
             <span id="connChip" class="chip">未连接</span>
@@ -165,6 +171,18 @@ public static class AdminPage
                 <label class="field">保留天数 <input name="retentionDays" type="number" min="1" max="36500" required></label>
                 <button class="primary">保存</button>
               </form>
+              <div class="logo-row">
+                <img id="logoPreview" class="logo-preview" alt="消息站 logo">
+                <div>
+                  <strong>Logo</strong>
+                  <p class="hint">PNG 或 JPEG，不超过 512 KiB；客户端订阅后自动使用。</p>
+                  <div class="actions">
+                    <button id="uploadLogo" type="button">上传 logo</button>
+                    <button id="resetLogo" type="button" class="ghost">恢复默认</button>
+                  </div>
+                </div>
+                <input id="logoFile" type="file" accept="image/png,image/jpeg" hidden>
+              </div>
               </div>
             </section>
             <section class="card">
@@ -237,9 +255,10 @@ public static class AdminPage
             const nameOf = (items, id) => items.find(item => item.id === id)?.name ?? id;
             async function api(path, method = 'GET', body) {
               const headers = { 'X-Admin-Token': sessionStorage.getItem('adminToken') || '' };
-              if (body !== undefined) headers['Content-Type'] = 'application/json';
+              const raw = body instanceof Blob;
+              if (body !== undefined) headers['Content-Type'] = raw ? (body.type || 'application/octet-stream') : 'application/json';
               const response = await fetch('/admin/api' + path, {
-                method, headers, body: body === undefined ? undefined : JSON.stringify(body)
+                method, headers, body: body === undefined ? undefined : raw ? body : JSON.stringify(body)
               });
               if (!response.ok) {
                 let detail = response.statusText;
@@ -301,6 +320,11 @@ public static class AdminPage
               form.querySelector('button[type=submit]').textContent = '签发凭据'; $('#cancelEdit').hidden = true;
               renderScopePickers([], []);
             }
+            function showLogo(settings) {
+              const url = '/v1/station/logo?v=' + (settings.logoSha1 || 'default');
+              $('#logoPreview').src = url; $('#brandLogo').src = url;
+              $('#resetLogo').hidden = !settings.logoSha1;
+            }
             async function load() {
               const [settings, channels, tags, credentials] = await Promise.all([
                 api('/settings'), api('/channels'), api('/tags'), api('/credentials')
@@ -308,6 +332,7 @@ public static class AdminPage
               const settingsForm = $('#settings');
               settingsForm.elements.name.value = settings.name;
               settingsForm.elements.retentionDays.value = settings.retentionDays;
+              showLogo(settings);
               catalog = { channels, tags };
               renderScopePickers(pickedIds($('#channelPicker')), pickedIds($('#tagPicker')));
               renderChannels(channels, tags);
@@ -434,6 +459,18 @@ public static class AdminPage
             $('#settings').onsubmit = async (event) => {
               event.preventDefault();
               try { const form = formValues(event.currentTarget); await api('/settings', 'PUT', { name: form.name, retentionDays: Number(form.retentionDays) }); await load(); }
+              catch (error) { report(error); }
+            };
+            $('#uploadLogo').onclick = () => $('#logoFile').click();
+            $('#logoFile').onchange = async (event) => {
+              const file = event.currentTarget.files[0];
+              event.currentTarget.value = '';
+              if (!file) return;
+              try { showLogo(await api('/settings/logo', 'PUT', file)); status.textContent = 'logo 已更新'; status.className = 'ready'; }
+              catch (error) { report(error); }
+            };
+            $('#resetLogo').onclick = async () => {
+              try { showLogo(await api('/settings/logo', 'DELETE')); status.textContent = '已恢复默认 logo'; status.className = 'ready'; }
               catch (error) { report(error); }
             };
             $('#channelForm').onsubmit = async (event) => {

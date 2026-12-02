@@ -35,6 +35,7 @@ var messageStore = new MessageStore(databasePath);
 var stationStore = new StationStore(databasePath);
 stationStore.EnsureBootstrapPublisher(apiToken);
 stationStore.EnsureInitialCatalog(ReadInitialCatalog(builder.Configuration));
+StationLogo defaultLogo = ReadDefaultLogo();
 builder.Services.AddSingleton(messageStore);
 builder.Services.AddSingleton(stationStore);
 builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
@@ -76,6 +77,32 @@ admin.MapPut("/settings", (UpdateSettingsRequest request) => RunAdmin(() =>
         stationStore.UpdateSettings(request.Name, request.RetentionDays);
         return stationStore.GetSettings();
     }));
+admin.MapPut("/settings/logo", async (HttpRequest request, CancellationToken cancellation) =>
+{
+    using var buffer = new MemoryStream();
+    byte[] chunk = new byte[16 * 1024];
+    int read;
+    while ((read = await request.Body.ReadAsync(chunk, cancellation)) != 0)
+    {
+        if (buffer.Length + read > StationLogo.MaximumBytes)
+        {
+            return Results.BadRequest(
+                new { error = "invalid_logo_size", message = "logo 必须为 1 字节至 512 KiB。" }
+            );
+        }
+        buffer.Write(chunk, 0, read);
+    }
+    return RunAdmin(() =>
+    {
+        stationStore.SetLogo(buffer.ToArray());
+        return stationStore.GetSettings();
+    });
+});
+admin.MapDelete("/settings/logo", () =>
+{
+    stationStore.ClearLogo();
+    return Results.Ok(stationStore.GetSettings());
+});
 admin.MapGet("/channels", () =>
 {
     IReadOnlyDictionary<string, IReadOnlyCollection<string>> channelTags =
@@ -132,6 +159,17 @@ admin.MapDelete("/credentials/{id}", (string id) =>
     return exists ? Results.NoContent() : Results.NotFound();
 });
 
+app.MapGet("/v1/station/logo", (HttpContext context) =>
+{
+    StationLogo logo = stationStore.GetLogo() ?? defaultLogo;
+    // 地址固定不变，要求客户端每次按 ETag 重新验证。
+    context.Response.Headers.CacheControl = "no-cache";
+    return Results.Bytes(
+        logo.Data,
+        logo.ContentType,
+        entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{logo.Sha1}\"")
+    );
+});
 app.MapGet("/v1/subscription", (HttpContext context) =>
 {
     AuthenticatedCredential? credential = Authenticate(context, stationStore);
@@ -152,13 +190,15 @@ app.MapGet("/v1/subscription", (HttpContext context) =>
         .ToArray();
     IReadOnlyDictionary<string, IReadOnlyCollection<string>> channelTags =
         stationStore.GetChannelTags();
+    StationSettings settings = stationStore.GetSettings();
 
     return Results.Ok(
         new SubscriptionInfo
         {
             StationId = stationStore.GetStationId(),
             Id = credential.Id,
-            Name = stationStore.GetSettings().Name,
+            Name = settings.Name,
+            LogoSha1 = settings.LogoSha1 ?? defaultLogo.Sha1,
             Channels = channels
                 .Select(channel => new SubscriptionChannel
                 {
@@ -300,6 +340,20 @@ static IResult RunAdmin<T>(Func<T> operation)
     {
         return Results.BadRequest(new { error = exception.Code, message = exception.Message });
     }
+}
+
+/// <summary>
+/// 读取随服务端内嵌的默认 logo，管理员未上传时下发给客户端。
+/// </summary>
+/// <returns>经过校验的默认 logo。</returns>
+static StationLogo ReadDefaultLogo()
+{
+    using Stream stream = typeof(AdminPage).Assembly.GetManifestResourceStream(
+        "MessageBox.Server.logo.png"
+    ) ?? throw new InvalidOperationException("缺少内嵌的默认 logo。");
+    using var buffer = new MemoryStream();
+    stream.CopyTo(buffer);
+    return StationLogo.Create(buffer.ToArray());
 }
 
 /// <summary>

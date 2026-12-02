@@ -199,6 +199,7 @@ internal sealed class DesktopState : IAsyncDisposable
                     Update(id, L.T("连接中", "Connecting"), false);
                     SubscriptionInfo info = await client.GetInfoAsync(cancellation);
                     Store.UpdateInfo(id, info);
+                    await RefreshLogoAsync(client, info, cancellation);
                     Update(id, L.T("同步中", "Syncing"), true);
                     long cursor = subscription.Cursor;
                     bool initial = !subscription.IsInitialized;
@@ -248,6 +249,7 @@ internal sealed class DesktopState : IAsyncDisposable
                         {
                             info = await client.GetInfoAsync(cancellation);
                             Store.UpdateInfo(id, info);
+                            await RefreshLogoAsync(client, info, cancellation);
                         }
                         foreach (MessageEnvelope message in TakeNotifiable(id, pushed.Messages))
                         {
@@ -309,6 +311,36 @@ internal sealed class DesktopState : IAsyncDisposable
         {
             Update(id, L.T("同步已停止：", "Sync stopped: ") + exception.Message, false);
         }
+    }
+
+    /// <summary>
+    /// 消息站 logo 摘要与本地缓存不同时重新下载；logo 获取失败不影响消息同步，界面回退为首字母。
+    /// </summary>
+    /// <param name="client">已认证的消息站客户端。</param>
+    /// <param name="info">最新订阅信息。</param>
+    /// <param name="cancellation">应用关闭信号。</param>
+    /// <returns>下载结束时完成的任务。</returns>
+    private async Task RefreshLogoAsync(
+        StationClient client,
+        SubscriptionInfo info,
+        CancellationToken cancellation
+    )
+    {
+        if (
+            string.IsNullOrEmpty(info.LogoSha1)
+            || Store.GetStationLogo(info.StationId)?.Sha1 == info.LogoSha1
+        )
+            return;
+        try
+        {
+            Store.SaveStationLogo(info.StationId, await client.GetLogoAsync(cancellation));
+        }
+        catch (Exception exception)
+            when (exception
+                    is HttpRequestException
+                        or InvalidDataException
+                        or MessageBox.Core.Validation.MessageValidationException
+            ) { }
     }
 
     /// <summary>
