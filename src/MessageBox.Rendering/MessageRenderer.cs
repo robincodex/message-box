@@ -238,10 +238,10 @@ public sealed class MessageRenderer(RemoteImageLoader images)
             return ProportionalImage(images[0], 400);
         }
 
-        var panel = new WrapPanel();
+        var panel = new UniformTilePanel(128, 6);
         foreach (var image in images)
         {
-            panel.Add(ImageBox(image, 128).Margin(0, 0, 6, 6));
+            panel.Add(ImageBox(image, 128));
         }
 
         return panel;

@@ -99,6 +99,8 @@ dotnet publish src\MessageBox.Desktop\MessageBox.Desktop.csproj -c Release -r wi
   拆帧合成，`ApngImageSource`（内含 `WriteableBitmap`，弱引用订阅者）配合共享计时器 `ApngPlayer` 播放；
   `Image` 会订阅 `INotifyImageChanged`，Markdown 内联图片不会，需由每个视图独立的解析器订阅 `InvalidateVisual`。
   Computer Use 截不到预览器窗口时，用 file-based 脚本 `#:project` 引用 Rendering 并反射调用 `Advance` 验证。
+- **WrapPanel 临界宽度**：可变高度列表测量时宽度未取整、排列时按像素取整，`WrapPanel` 在临界宽度下会多换一行而与下方元素重叠；
+  卡片图片组改用 `UniformTilePanel`（测量时确定列数，排列沿用）。
 - **图片缓存**：`RemoteImageLoader(IImageCache?)` 先查 `ClientStore` 的持久缓存（`client_image_blobs` 以内容 SHA1 去重，
   `client_image_urls` 记地址映射与过期时间，`client_message_images` 记消息引用）。时长由 `ImageCachePolicy` 按
   `Cache-Control`/`Expires` 计算，缺省 1 天、最长 7 天。`DeleteExpired` 删除消息时只清理无其他引用的图片。
