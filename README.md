@@ -51,6 +51,9 @@ curl https://消息站地址/v1/messages \
 `MessageBox.Previewer-*-win-x64.zip` 是消息格式预览器：编辑 Markdown 或卡片 JSON 时实时预览渲染效果，
 并可直接发送到消息站，用于调试消息模板。
 
+预览器和桌面端渲染一致，支持 APNG 动画：Markdown 的 `![](https://…/anim.png)` 或卡片的 `image` 模块引用 APNG 地址即可自动播放，
+可在「载入示例模板」中选择「动画图片（APNG）」查看效果。动画最多 1024 帧、解码后不超过 64 MiB，超出时按静态 PNG 显示；GIF 暂不支持。
+
 ## 开发
 
 需要 .NET 10 SDK、[Task](https://taskfile.dev/) 和 CSharpier；桌面端 AOT 发布还需要 Visual Studio C++ 桌面开发工具。
