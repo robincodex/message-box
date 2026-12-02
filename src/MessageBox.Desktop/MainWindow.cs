@@ -1,9 +1,10 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Runtime.Versioning;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using MessageBox.Core.Client;
 using MessageBox.Core.Protocol;
+using MessageBox.Core.Storage;
 using MessageBox.Core.Validation;
 using MessageBox.Rendering;
 
@@ -28,7 +29,7 @@ internal sealed class MainWindow : Window
     /// <summary>
     /// 获取共享的远程图片加载器，窗口关闭时释放。
     /// </summary>
-    private readonly RemoteImageLoader _images = new();
+    private readonly RemoteImageLoader _images;
 
     /// <summary>
     /// 获取消息正文渲染器。
@@ -242,6 +243,7 @@ internal sealed class MainWindow : Window
         RegisterFilterCommands();
         _startHidden = startHidden;
         _activation = activation;
+        _images = new RemoteImageLoader(state.Store);
         _renderer = new MessageRenderer(_images);
         this.Resizable(1100, 760, minWidth: 760, minHeight: 520);
         this.OnLoaded(() =>
@@ -367,7 +369,13 @@ internal sealed class MainWindow : Window
                             : string.Join("  ", message.Tags.Select(tag => $"🏷 {tag}"));
                     context
                         .Get<Border>("body")
-                        .Child(_renderer.Render(message.ContentType, message.Content));
+                        .Child(
+                            _renderer.Render(
+                                message.ContentType,
+                                message.Content,
+                                new ImageOwner(item.StationId, message.Id)
+                            )
+                        );
                 }
             );
         var sidebarPanel = new DockPanel().Children(

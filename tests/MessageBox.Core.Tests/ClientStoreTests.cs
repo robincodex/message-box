@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using MessageBox.Core.Client;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
@@ -204,6 +205,100 @@ public sealed class ClientStoreTests
         Assert.Equal(1, store.DeleteExpired());
         Assert.Equal("newly-downloaded", Assert.Single(store.GetMessages(id)).Message.Id);
         Assert.Equal(2, Assert.Single(store.GetSubscriptions()).Cursor);
+    }
+
+    /// <summary>
+    /// 验证图片按内容 SHA1 去重：不同地址的相同内容共用一份数据，到期后不再命中，缓存时长最多 7 天。
+    /// </summary>
+    [Fact]
+    public void ImageCache_DeduplicatesByContentAndExpires()
+    {
+        using var fixture = new StoreFixture();
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        byte[] data = "abc"u8.ToArray();
+
+        string first = store.Save("https://a.example/1.png", data, TimeSpan.FromHours(1));
+        string second = store.Save("https://b.example/2.png", data, TimeSpan.FromDays(30));
+
+        Assert.Equal("a9993e364706816aba3e25717850c26c9cd0d89d", first);
+        Assert.Equal(first, second);
+        Assert.Equal(first, store.Find("https://a.example/1.png")!.Sha1);
+        Assert.Equal(data, store.Find("https://a.example/1.png")!.Data);
+        Assert.Null(store.Find("https://c.example/missing.png"));
+
+        fixture.Clock.Advance(TimeSpan.FromHours(1));
+        Assert.Null(store.Find("https://a.example/1.png"));
+        Assert.Equal(data, store.Find("https://b.example/2.png")!.Data);
+
+        fixture.Clock.Advance(TimeSpan.FromDays(7) - TimeSpan.FromHours(1));
+        Assert.Null(store.Find("https://b.example/2.png"));
+        Assert.Equal(1, store.DeleteExpiredImages());
+    }
+
+    /// <summary>
+    /// 验证删除消息时清理只被这些消息引用的图片，仍被保留消息引用的图片不删除。
+    /// </summary>
+    [Fact]
+    public void DeleteExpired_RemovesImagesNoLongerReferenced()
+    {
+        using var fixture = new StoreFixture();
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        string id = store.AddSubscription(Link, Info("first"), "First", "encrypted");
+        store.ApplyBatch(id, Batch(1, Message("old", 1)));
+        fixture.Clock.Advance(TimeSpan.FromDays(2));
+        store.ApplyBatch(id, Batch(2, Message("new", 2)));
+        string onlyOld = store.Save("https://a.example/old.png", [1, 2, 3], TimeSpan.FromDays(1));
+        string shared = store.Save("https://a.example/shared.png", [4, 5, 6], TimeSpan.FromDays(1));
+        string unused = store.Save("https://a.example/unused.png", [7, 8, 9], TimeSpan.FromDays(1));
+        store.AddReference(new ImageOwner("station", "old"), onlyOld);
+        store.AddReference(new ImageOwner("station", "old"), shared);
+        store.AddReference(new ImageOwner("station", "new"), shared);
+        store.AddReference(new ImageOwner("station", "missing"), unused);
+
+        Assert.Equal(1, store.DeleteExpired(1));
+
+        Assert.Null(store.Find("https://a.example/old.png"));
+        Assert.Equal(shared, store.Find("https://a.example/shared.png")!.Sha1);
+        Assert.Equal(unused, store.Find("https://a.example/unused.png")!.Sha1);
+    }
+
+    /// <summary>
+    /// 验证缓存时长的响应头解析：max-age 扣除 Age，其次 Expires 与 Date 之差，缺省 1 天，上限 7 天，禁止缓存时为空。
+    /// </summary>
+    [Theory]
+    [InlineData("max-age=3600", null, null, 3600.0)]
+    [InlineData("public, max-age=3600", 600, null, 3000.0)]
+    [InlineData("max-age=31536000", null, null, 604800.0)]
+    [InlineData(null, null, 7200, 7200.0)]
+    [InlineData(null, null, null, 86400.0)]
+    [InlineData("no-store", null, null, null)]
+    [InlineData("no-cache", null, null, null)]
+    [InlineData("max-age=60", 120, null, null)]
+    [InlineData(null, null, -60, null)]
+    public void ImageCachePolicy_ComputesLifetimeFromHeaders(
+        string? cacheControl,
+        int? ageSeconds,
+        int? expiresAfterSeconds,
+        double? expectedSeconds
+    )
+    {
+        var date = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        using var response = new HttpResponseMessage { Content = new ByteArrayContent([]) };
+        response.Headers.Date = date;
+        if (cacheControl is not null)
+            response.Headers.CacheControl = CacheControlHeaderValue.Parse(cacheControl);
+        if (ageSeconds is int age)
+            response.Headers.Age = TimeSpan.FromSeconds(age);
+        if (expiresAfterSeconds is int expires)
+            response.Content.Headers.Expires = date.AddSeconds(expires);
+
+        TimeSpan? lifetime = ImageCachePolicy.GetLifetime(
+            response.Headers,
+            response.Content.Headers,
+            date.AddDays(100)
+        );
+
+        Assert.Equal(expectedSeconds, lifetime?.TotalSeconds);
     }
 
     /// <summary>

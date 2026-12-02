@@ -88,6 +88,8 @@ Invoke-RestMethod http://localhost:5278/v1/messages -Method Post `
 订阅令牌使用 Windows DPAPI 绑定当前用户加密；消息正文不加密。
 本地缓存按接收时间默认保留 90 天，启动时及修改设置后清理；与消息站的保留期相互独立。
 Markdown 不启用原始 HTML，只加载 http/https 远程图片（单张不超过 10 MiB），APNG 动画会自动播放。
+远程图片（含 APNG）以内容 SHA1 为键缓存在本地 SQLite 中，时长按 HTTP 响应头（`Cache-Control`、`Expires`）确定，
+缺省 1 天、最长 7 天；消息被清理时同步删除只被这些消息引用的图片。
 开机启动写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，以 `--background` 参数启动。
 
 接口细节见 [docs/protocol.md](docs/protocol.md)，部署见 [docs/deployment.md](docs/deployment.md)。

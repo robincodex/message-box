@@ -4,11 +4,12 @@ using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Markdown;
 using MessageBox.Core.Cards;
+using MessageBox.Core.Storage;
 
 namespace MessageBox.Rendering;
 
 /// <summary>
-/// 加载并缓存消息中的远程图片，限制协议、字节数和像素数；同时作为 Markdown 图片解析器。
+/// 加载并缓存消息中的远程图片，限制协议、字节数和像素数；可选接入按内容 SHA1 去重的持久缓存。
 /// </summary>
 public sealed class RemoteImageLoader : IDisposable
 {
@@ -33,6 +34,11 @@ public sealed class RemoteImageLoader : IDisposable
     private readonly HttpClient _http;
 
     /// <summary>
+    /// 获取可选的持久缓存；为空时只使用内存缓存。
+    /// </summary>
+    private readonly IImageCache? _store;
+
+    /// <summary>
     /// 以绝对地址为键缓存加载任务，失败结果也会缓存以免重复请求。
     /// </summary>
     private readonly ConcurrentDictionary<string, Lazy<Task<LoadedImage?>>> _cache = new(
@@ -42,8 +48,10 @@ public sealed class RemoteImageLoader : IDisposable
     /// <summary>
     /// 创建图片加载器。
     /// </summary>
-    public RemoteImageLoader()
+    /// <param name="store">可选的持久缓存，命中时不再请求网络。</param>
+    public RemoteImageLoader(IImageCache? store = null)
     {
+        _store = store;
         _http = new HttpClient(
             new SocketsHttpHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 5 }
         )
@@ -59,13 +67,18 @@ public sealed class RemoteImageLoader : IDisposable
     /// 加载图片；地址不合法、下载失败或超出限制时返回 null。
     /// </summary>
     /// <param name="url">图片的 http 或 https 地址。</param>
+    /// <param name="owner">引用图片的消息；接入持久缓存时记录引用，以便消息删除时清理图片。</param>
     /// <param name="cancellationToken">取消当前等待，不会取消共享的下载任务。</param>
     /// <returns>可共享的图片；APNG 动画会以 <see cref="ApngImageSource"/> 返回。</returns>
-    public Task<LoadedImage?> LoadAsync(string url, CancellationToken cancellationToken = default)
+    public async Task<LoadedImage?> LoadAsync(
+        string url,
+        ImageOwner? owner = null,
+        CancellationToken cancellationToken = default
+    )
     {
         if (!CardParser.IsWebUrl(url))
         {
-            return Task.FromResult<LoadedImage?>(null);
+            return null;
         }
 
         string key = new Uri(url).AbsoluteUri;
@@ -80,16 +93,33 @@ public sealed class RemoteImageLoader : IDisposable
                 new Lazy<Task<LoadedImage?>>(() => loader.DownloadAsync(address)),
             this
         );
-        return entry.Value.WaitAsync(cancellationToken);
+        var image = await entry.Value.WaitAsync(cancellationToken);
+        if (image?.Sha1 is { } sha1 && owner is not null && _store is { } store)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    store.AddReference(owner, sha1);
+                }
+                // 引用记录失败只影响清理时机，不影响显示。
+                catch (Exception) { }
+            });
+        }
+
+        return image;
     }
 
     /// <summary>
     /// 为指定的 Markdown 视图创建图片解析器，只接受 http/https 地址；APNG 动画换帧时会重绘该视图。
     /// </summary>
     /// <param name="owner">使用解析器的 Markdown 视图。</param>
+    /// <param name="message">引用图片的消息；为空时不记录引用。</param>
     /// <returns>图片解析器。</returns>
-    public IMarkdownImageResolver CreateMarkdownResolver(Element owner) =>
-        new MarkdownResolver(this, owner);
+    public IMarkdownImageResolver CreateMarkdownResolver(
+        Element owner,
+        ImageOwner? message = null
+    ) => new MarkdownResolver(this, owner, message);
 
     /// <summary>
     /// 释放 HTTP 客户端。
@@ -97,12 +127,28 @@ public sealed class RemoteImageLoader : IDisposable
     public void Dispose() => _http.Dispose();
 
     /// <summary>
-    /// 下载并解码图片，所有失败都转换为 null。
+    /// 先查持久缓存，未命中再下载；解码成功后按响应头写入缓存，所有失败都转换为 null。
     /// </summary>
     /// <param name="url">绝对地址。</param>
     /// <returns>图片或 null。</returns>
     private async Task<LoadedImage?> DownloadAsync(string url)
     {
+        if (_store is { } store)
+        {
+            try
+            {
+                if (await Task.Run(() => store.Find(url)).ConfigureAwait(false) is { } cached)
+                {
+                    if (Decode(cached.Data, cached.Sha1) is { } hit)
+                    {
+                        return hit;
+                    }
+                }
+            }
+            // 缓存损坏或不可用时退回网络下载。
+            catch (Exception) { }
+        }
+
         try
         {
             using var response = await _http
@@ -118,9 +164,56 @@ public sealed class RemoteImageLoader : IDisposable
             }
 
             byte[] bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+            var image = Decode(bytes, null);
+            if (
+                image is null
+                || _store is null
+                || ImageCachePolicy.GetLifetime(
+                    response.Headers,
+                    response.Content.Headers,
+                    DateTimeOffset.UtcNow
+                )
+                    is not TimeSpan lifetime
+            )
+            {
+                return image;
+            }
+
+            try
+            {
+                return image with { Sha1 = _store.Save(url, bytes, lifetime) };
+            }
+            // 写入缓存失败不影响本次显示。
+            catch (Exception)
+            {
+                return image;
+            }
+        }
+        // 远程内容不可信，下载中的任何异常都视为加载失败。
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 解码图片：先尝试 APNG 动画，再交给 MewUI 的静态解码器；超出像素限制或解码失败时返回 null。
+    /// </summary>
+    /// <param name="bytes">图片原始字节。</param>
+    /// <param name="sha1">已知的内容 SHA1；未写入持久缓存时为空。</param>
+    /// <returns>图片或 null。</returns>
+    private static LoadedImage? Decode(byte[] bytes, string? sha1)
+    {
+        try
+        {
             if (ApngImageSource.TryCreate(bytes) is { } animation)
             {
-                return new LoadedImage(animation, animation.PixelWidth, animation.PixelHeight);
+                return new LoadedImage(
+                    animation,
+                    animation.PixelWidth,
+                    animation.PixelHeight,
+                    sha1
+                );
             }
 
             var source = ImageSource.FromBytes(bytes);
@@ -134,9 +227,9 @@ public sealed class RemoteImageLoader : IDisposable
                 return null;
             }
 
-            return new LoadedImage(source, source.PixelWidth, source.PixelHeight);
+            return new LoadedImage(source, source.PixelWidth, source.PixelHeight, sha1);
         }
-        // 远程内容不可信，解码器抛出的任何异常都视为加载失败。
+        // 内容不可信，解码器抛出的任何异常都视为解码失败。
         catch (Exception)
         {
             return null;
@@ -148,8 +241,12 @@ public sealed class RemoteImageLoader : IDisposable
     /// </summary>
     /// <param name="loader">共享的图片加载器。</param>
     /// <param name="owner">Markdown 视图。</param>
-    private sealed class MarkdownResolver(RemoteImageLoader loader, Element owner)
-        : IMarkdownImageResolver
+    /// <param name="message">引用图片的消息。</param>
+    private sealed class MarkdownResolver(
+        RemoteImageLoader loader,
+        Element owner,
+        ImageOwner? message
+    ) : IMarkdownImageResolver
     {
         /// <inheritdoc/>
         public async ValueTask<MarkdownImageLease?> ResolveAsync(
@@ -159,7 +256,7 @@ public sealed class RemoteImageLoader : IDisposable
         {
             string url = request.ResolvedUri?.AbsoluteUri ?? request.Url;
             // 不使用 ConfigureAwait(false)：动画订阅需要回到界面线程，以便共享播放计时器在界面线程上运行。
-            var image = await loader.LoadAsync(url, cancellationToken);
+            var image = await loader.LoadAsync(url, message, cancellationToken);
             if (image is null)
             {
                 return null;
@@ -183,4 +280,10 @@ public sealed class RemoteImageLoader : IDisposable
 /// <param name="Source">图片源；APNG 动画为 <see cref="ApngImageSource"/>。</param>
 /// <param name="PixelWidth">像素宽度。</param>
 /// <param name="PixelHeight">像素高度。</param>
-public sealed record LoadedImage(IImageSource Source, int PixelWidth, int PixelHeight);
+/// <param name="Sha1">图片内容的 SHA1；未写入持久缓存时为空。</param>
+public sealed record LoadedImage(
+    IImageSource Source,
+    int PixelWidth,
+    int PixelHeight,
+    string? Sha1 = null
+);

@@ -3,6 +3,7 @@ using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Markdown;
 using MessageBox.Core.Cards;
 using MessageBox.Core.Protocol;
+using MessageBox.Core.Storage;
 
 namespace MessageBox.Rendering;
 
@@ -26,24 +27,40 @@ public sealed class MessageRenderer(RemoteImageLoader images)
     public RemoteImageLoader Images { get; } = images;
 
     /// <summary>
+    /// 获取正在同步构建的消息身份；仅在 <see cref="Render"/> 期间有效，图片加载在构建时捕获它。
+    /// </summary>
+    private ImageOwner? _owner;
+
+    /// <summary>
     /// 按内容格式渲染消息正文。
     /// </summary>
     /// <param name="contentType">消息内容格式。</param>
     /// <param name="content">消息正文。</param>
+    /// <param name="owner">消息身份；接入持久缓存时用于记录图片引用。</param>
     /// <returns>可直接放入容器的元素。</returns>
-    public UIElement Render(string contentType, string content) =>
-        contentType switch
+    public UIElement Render(string contentType, string content, ImageOwner? owner = null)
+    {
+        _owner = owner;
+        try
         {
-            MessageContentTypes.Markdown => CreateMarkdown(content),
-            MessageContentTypes.Card => CardParser.TryParse(
-                content,
-                out var card,
-                out string? error
-            )
-                ? RenderCard(card!)
-                : ErrorText($"卡片无法显示：{error}"),
-            _ => ErrorText($"不支持的消息格式：{contentType}"),
-        };
+            return contentType switch
+            {
+                MessageContentTypes.Markdown => CreateMarkdown(content),
+                MessageContentTypes.Card => CardParser.TryParse(
+                    content,
+                    out var card,
+                    out string? error
+                )
+                    ? RenderCard(card!)
+                    : ErrorText($"卡片无法显示：{error}"),
+                _ => ErrorText($"不支持的消息格式：{contentType}"),
+            };
+        }
+        finally
+        {
+            _owner = null;
+        }
+    }
 
     /// <summary>
     /// 创建安全配置的 Markdown 视图：禁用原始 HTML，远程图片经加载器限制，链接由浏览器打开。
@@ -55,7 +72,7 @@ public sealed class MessageRenderer(RemoteImageLoader images)
         var presenter = new MarkdownPresenter();
         return presenter
             .Options(SafeMarkdownOptions)
-            .ImageResolver(Images.CreateMarkdownResolver(presenter))
+            .ImageResolver(Images.CreateMarkdownResolver(presenter, _owner))
             .IsSelectionEnabled(true)
             .OnLinkRequested(args =>
                 LinkLauncher.TryOpen(args.ResolvedUri?.AbsoluteUri ?? args.Url)
@@ -420,7 +437,7 @@ public sealed class MessageRenderer(RemoteImageLoader images)
     /// <param name="maxWidth">按比例模式的最大宽度；为空表示固定尺寸。</param>
     private async void LoadInto(Border box, CardImage image, Stretch stretch, double? maxWidth)
     {
-        var loaded = await Images.LoadAsync(image.Source);
+        var loaded = await Images.LoadAsync(image.Source, _owner);
         if (loaded is null)
         {
             if (box.Width >= 40)

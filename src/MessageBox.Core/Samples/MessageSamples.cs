@@ -16,9 +16,10 @@ public sealed record MessageSample(string Name, string ContentType, string Conte
 public static class MessageSamples
 {
     /// <summary>
-    /// 示例中使用的远程图片地址。
+    /// 示例中使用的远程图片地址（Wikimedia Commons 精选图片：莱茵瀑布全景）。
     /// </summary>
-    public const string SampleImage = "https://cdn.dragonsong.studio/bg.png";
+    public const string SampleImage =
+        "https://upload.wikimedia.org/wikipedia/commons/thumb/9/90/Rheinfall_Panorama_revised.jpg/960px-Rheinfall_Panorama_revised.jpg";
 
     /// <summary>
     /// 示例中使用的 APNG 动画地址。

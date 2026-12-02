@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Dapper;
 using MessageBox.Core.Client;
@@ -8,9 +9,9 @@ using Microsoft.Data.Sqlite;
 namespace MessageBox.Core.Storage;
 
 /// <summary>
-/// 原子保存桌面订阅、消息归属和游标，允许批次重放及同站多订阅去重。
+/// 原子保存桌面订阅、消息归属和游标，允许批次重放及同站多订阅去重；同时作为远程图片的持久缓存。
 /// </summary>
-public sealed class ClientStore
+public sealed class ClientStore : IImageCache
 {
     /// <summary>
     /// 获取本地缓存结构；客户端表名前缀用于避免与站端数据库混淆。
@@ -37,6 +38,21 @@ public sealed class ClientStore
             FOREIGN KEY (station_id, message_id) REFERENCES client_messages(station_id, id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS ix_client_message_order ON client_messages(created_at, sequence);
+        CREATE TABLE IF NOT EXISTS client_image_blobs (
+            sha1 TEXT PRIMARY KEY, data BLOB NOT NULL, expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS client_image_urls (
+            url TEXT PRIMARY KEY, sha1 TEXT NOT NULL, expires_at INTEGER NOT NULL,
+            FOREIGN KEY (sha1) REFERENCES client_image_blobs(sha1) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS client_message_images (
+            station_id TEXT NOT NULL, message_id TEXT NOT NULL, sha1 TEXT NOT NULL,
+            PRIMARY KEY (station_id, message_id, sha1),
+            FOREIGN KEY (station_id, message_id) REFERENCES client_messages(station_id, id) ON DELETE CASCADE,
+            FOREIGN KEY (sha1) REFERENCES client_image_blobs(sha1) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS ix_client_image_urls_sha1 ON client_image_urls(sha1);
+        CREATE INDEX IF NOT EXISTS ix_client_message_images_sha1 ON client_message_images(sha1);
         """;
 
     /// <summary>
@@ -406,7 +422,8 @@ public sealed class ClientStore
     }
 
     /// <summary>
-    /// 清理本地接收时间超过保留期限的消息，不回退订阅游标。
+    /// 清理本地接收时间超过保留期限的消息，不回退订阅游标；
+    /// 同时删除这些消息引用、且不再被其它消息引用的缓存图片。
     /// </summary>
     /// <param name="retentionDays">大于零的本地保留天数，默认 90 天。</param>
     /// <returns>实际删除的消息数。</returns>
@@ -414,10 +431,126 @@ public sealed class ClientStore
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(retentionDays);
         using var connection = Open();
-        return connection.Execute(
-            "DELETE FROM client_messages WHERE received_at < @Cutoff;",
-            new { Cutoff = _clock.GetUtcNow().AddDays(-retentionDays).ToUnixTimeMilliseconds() }
+        using var transaction = connection.BeginTransaction(deferred: false);
+        var cutoff = new
+        {
+            Cutoff = _clock.GetUtcNow().AddDays(-retentionDays).ToUnixTimeMilliseconds(),
+        };
+        // 先删图片再删消息：此时仍能区分“即将删除的消息”与“保留的消息”的引用。
+        connection.Execute(
+            """
+            DELETE FROM client_image_blobs WHERE sha1 IN (
+                SELECT i.sha1 FROM client_message_images i JOIN client_messages m
+                    ON m.station_id = i.station_id AND m.id = i.message_id
+                WHERE m.received_at < @Cutoff)
+              AND NOT EXISTS (
+                SELECT 1 FROM client_message_images o JOIN client_messages k
+                    ON k.station_id = o.station_id AND k.id = o.message_id
+                WHERE o.sha1 = client_image_blobs.sha1 AND k.received_at >= @Cutoff);
+            """,
+            cutoff,
+            transaction
         );
+        int deleted = connection.Execute(
+            "DELETE FROM client_messages WHERE received_at < @Cutoff;",
+            cutoff,
+            transaction
+        );
+        transaction.Commit();
+        return deleted;
+    }
+
+    /// <inheritdoc/>
+    public CachedImage? Find(string url)
+    {
+        using var connection = Open();
+        ClientImageRow? row = connection.QuerySingleOrDefault<ClientImageRow>(
+            """
+            SELECT b.sha1 AS Sha1, b.data AS Data FROM client_image_urls u
+            JOIN client_image_blobs b ON b.sha1 = u.sha1
+            WHERE u.url = @Url AND u.expires_at > @Now;
+            """,
+            new { Url = url, Now = _clock.GetUtcNow().ToUnixTimeMilliseconds() }
+        );
+        return row is null ? null : new CachedImage(row.Sha1, row.Data);
+    }
+
+    /// <inheritdoc/>
+    public string Save(string url, byte[] data, TimeSpan lifetime)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(lifetime, TimeSpan.Zero);
+        if (lifetime > ImageCachePolicy.MaximumLifetime)
+        {
+            lifetime = ImageCachePolicy.MaximumLifetime;
+        }
+
+        // SHA1 仅作内容去重键，不用于安全校验。
+#pragma warning disable CA5350
+        string sha1 = Convert.ToHexStringLower(SHA1.HashData(data));
+#pragma warning restore CA5350
+        long expiresAt = _clock.GetUtcNow().Add(lifetime).ToUnixTimeMilliseconds();
+        using var connection = Open();
+        // Dapper 会把 byte[] 当作列表展开，BLOB 参数需直接绑定。
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO client_image_blobs (sha1, data, expires_at) VALUES ($sha1, $data, $expires)
+            ON CONFLICT (sha1) DO UPDATE SET expires_at = MAX(expires_at, excluded.expires_at);
+            INSERT INTO client_image_urls (url, sha1, expires_at) VALUES ($url, $sha1, $expires)
+            ON CONFLICT (url) DO UPDATE SET sha1 = excluded.sha1, expires_at = excluded.expires_at;
+            """;
+        command.Parameters.AddWithValue("$url", url);
+        command.Parameters.AddWithValue("$sha1", sha1);
+        command.Parameters.Add("$data", SqliteType.Blob).Value = data;
+        command.Parameters.AddWithValue("$expires", expiresAt);
+        using var transaction = connection.BeginTransaction(deferred: false);
+        command.Transaction = transaction;
+        command.ExecuteNonQuery();
+        transaction.Commit();
+        return sha1;
+    }
+
+    /// <inheritdoc/>
+    public void AddReference(ImageOwner owner, string sha1)
+    {
+        using var connection = Open();
+        connection.Execute(
+            """
+            INSERT OR IGNORE INTO client_message_images (station_id, message_id, sha1)
+            SELECT @StationId, @MessageId, @Sha1
+            WHERE EXISTS (SELECT 1 FROM client_messages WHERE station_id = @StationId AND id = @MessageId)
+              AND EXISTS (SELECT 1 FROM client_image_blobs WHERE sha1 = @Sha1);
+            """,
+            new
+            {
+                owner.StationId,
+                owner.MessageId,
+                Sha1 = sha1,
+            }
+        );
+    }
+
+    /// <summary>
+    /// 删除过期的地址映射与图片；被删除图片的消息引用随之级联删除，再次显示时重新下载。
+    /// </summary>
+    /// <returns>删除的图片数。</returns>
+    public int DeleteExpiredImages()
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        var now = new { Now = _clock.GetUtcNow().ToUnixTimeMilliseconds() };
+        connection.Execute(
+            "DELETE FROM client_image_urls WHERE expires_at <= @Now;",
+            now,
+            transaction
+        );
+        int deleted = connection.Execute(
+            "DELETE FROM client_image_blobs WHERE expires_at <= @Now;",
+            now,
+            transaction
+        );
+        transaction.Commit();
+        return deleted;
     }
 
     /// <summary>
@@ -446,4 +579,20 @@ internal sealed class ClientMessageRow
     /// 获取或设置完整消息的 JSON。
     /// </summary>
     public string Payload { get; set; } = "";
+}
+
+/// <summary>
+/// 为 Dapper AOT 提供可见的缓存图片行映射。
+/// </summary>
+internal sealed class ClientImageRow
+{
+    /// <summary>
+    /// 获取或设置图片内容的 SHA1。
+    /// </summary>
+    public string Sha1 { get; set; } = "";
+
+    /// <summary>
+    /// 获取或设置图片原始字节。
+    /// </summary>
+    public byte[] Data { get; set; } = [];
 }

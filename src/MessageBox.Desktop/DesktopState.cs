@@ -74,6 +74,7 @@ internal sealed class DesktopState : IAsyncDisposable
         Store = new ClientStore(Path.Combine(directory, "client.db"));
         Settings = Store.GetSettings();
         Store.DeleteExpired(Settings.RetentionDays);
+        Store.DeleteExpiredImages();
     }
 
     /// <summary>

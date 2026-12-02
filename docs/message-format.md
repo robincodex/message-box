@@ -20,13 +20,15 @@
   加载失败时显示替代文本。
 - 图片支持 PNG、JPEG、BMP、ICO；APNG 动画会自动播放（最多 1024 帧，全部帧解码后不超过 64 MiB，
   超出时按普通 PNG 静态显示），窗口最小化或图片不在界面上时暂停。GIF 暂不支持。
+- 桌面客户端会把图片缓存到本地（按内容去重），缓存时长遵循 `Cache-Control: max-age` 或 `Expires`，
+  未声明时 1 天，最长 7 天；`no-store`、`no-cache` 的图片不缓存。
 
 ```markdown
 ## 部署完成 ✅
 
 **服务**：`message-box`
 
-![预览图](https://cdn.dragonsong.studio/bg.png)
+![预览图](https://upload.wikimedia.org/wikipedia/commons/thumb/9/90/Rheinfall_Panorama_revised.jpg/960px-Rheinfall_Panorama_revised.jpg)
 
 [发布记录](https://github.com/)
 ```
