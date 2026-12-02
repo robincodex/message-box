@@ -17,81 +17,117 @@ public static class AdminPage
           <title>消息站管理</title>
           <style>
             :root {
-              color-scheme: dark; font: 14px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-              --base: #111416; --surface: #191d20; --input: #121618; --line: #343c41;
-              --text: #e6edef; --muted: #a4b0b7; --accent: #88ccbb;
+              color-scheme: dark;
+              --deep: #0f172a; --slate-800: #1e293b; --slate-700: #334155; --slate-500: #64748b; --slate-400: #94a3b8;
+              --blue: #3b82f6; --blue-500: #60a5fa; --green: #22c55e; --amber: #f59e0b; --red: #ef4444;
+              --text: #e2e8f0; --muted: #94a3b8; --line: rgba(255,255,255,.08); --line-strong: rgba(255,255,255,.16);
+              --inset: inset 0 1px 0 rgba(255,255,255,.15);
+              font: 400 14px/1.6 Inter, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
             }
             * { box-sizing: border-box; }
             [hidden] { display: none !important; }
-            body { margin: 0; background: var(--base); color: var(--text); }
+            body { margin: 0; min-height: 100vh; color: var(--text); background:
+              radial-gradient(ellipse 900px 420px at 50% -120px, rgba(59,130,246,.12), transparent 70%), var(--deep); }
             button, input, select { font: inherit; }
-            button { cursor: pointer; white-space: nowrap; border: 1px solid #48545a; border-radius: 6px;
-              background: #273035; color: var(--text); padding: 9px 15px; font-weight: 600; }
-            button:hover { background: #354249; border-color: #70838c; }
-            button:active { transform: translateY(1px); }
-            button:disabled { cursor: wait; opacity: .6; }
-            :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-            input, select { min-width: 0; width: 100%; color: var(--text); background: var(--input);
-              border: 1px solid #48545a; border-radius: 6px; padding: 10px 12px; }
-            input::placeholder { color: #99a6ae; }
-            input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex: 0 0 auto; }
             h1, h2, p { margin: 0; }
-            h1 { font-size: 24px; letter-spacing: -.5px; line-height: 1.4; }
-            h2 { font-size: 17px; font-weight: 600; }
-            a { color: var(--accent); text-decoration: none; }
+            h1 { font-size: 20px; font-weight: 600; line-height: 1.35; letter-spacing: -.01em; }
+            h2 { font-size: 16px; font-weight: 600; line-height: 1.35; }
+            a { color: var(--blue-500); text-decoration: none; }
             a:hover { text-decoration: underline; }
-            .shell { max-width: 1320px; margin: auto; padding: 36px 36px 72px; }
-            .topbar { display: flex; justify-content: space-between; align-items: center; gap: 20px;
-              border-bottom: 1px solid var(--line); padding-bottom: 26px; margin-bottom: 24px; }
-            .brand { display: flex; align-items: center; gap: 14px; }
-            .mark { width: 42px; height: 42px; display: grid; place-items: center; border: 1px solid #56766e;
-              border-radius: 8px; color: var(--accent); font: 22px/1 Consolas, monospace; background: #1b2b28; }
-            .muted, .hint { color: var(--muted); }
-            .hint { font-size: 12px; font-weight: 400; }
-            .connection { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 20px 24px; }
-            #login { display: grid; grid-template-columns: minmax(160px, 1fr) auto auto; align-items: end; gap: 10px; }
-            #status { margin-top: 12px; min-height: 23px; overflow-wrap: anywhere; }
-            .error { color: #ffb4ad; white-space: pre-wrap; }
-            .ready { color: var(--accent); }
-            #panel { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 24px; }
-            section { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
-            .section-head { padding: 20px 24px; border-bottom: 1px solid var(--line);
-              display: flex; align-items: center; gap: 10px; }
-            .count { color: var(--muted); font: 12px Consolas, monospace; }
-            .section-body { padding: 22px 24px; }
+            :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+            button { cursor: pointer; white-space: nowrap; border: 1px solid var(--line); border-radius: 8px;
+              background: var(--slate-800); color: var(--text); padding: 8px 16px; font-weight: 500; box-shadow: var(--inset);
+              transition: background-color .2s ease-out, border-color .2s ease-out, box-shadow .2s ease-out, transform .2s ease-out; }
+            button:hover { background: var(--slate-700); border-color: var(--line-strong); }
+            button:active { transform: scale(.98); box-shadow: inset 0 2px 4px rgba(0,0,0,.3); }
+            button:disabled { cursor: wait; opacity: .55; transform: none; }
+            .primary { background: var(--blue); border-color: transparent; color: #fff; }
+            .primary:hover { background: var(--blue-500); border-color: transparent; box-shadow: var(--inset), 0 0 10px rgba(59,130,246,.3); }
+            .danger { color: #fca5a5; }
+            .danger:hover { background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.35); }
+            .ghost { background: transparent; box-shadow: none; }
+
+            input, select { min-width: 0; width: 100%; color: var(--text); background: var(--slate-800);
+              border: 1px solid var(--slate-700); border-radius: 8px; padding: 8px 12px; transition: border-color .2s, box-shadow .2s; }
+            input::placeholder { color: var(--slate-400); opacity: .8; }
+            input:focus, select:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 2px rgba(59,130,246,.3); }
+            input:disabled, select:disabled { opacity: .6; }
+            input[type="checkbox"] { width: 16px; height: 16px; padding: 0; margin: 0; accent-color: var(--blue); flex: 0 0 auto; box-shadow: none; }
+
+            .shell { max-width: 1200px; margin: auto; padding: 32px 24px 64px; }
+            .topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px;
+              padding-bottom: 24px; margin-bottom: 32px; border-bottom: 1px solid rgba(255,255,255,.06); }
+            .brand { display: flex; align-items: center; gap: 16px; }
+            .mark { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 12px;
+              background: var(--blue); color: #fff; font: 600 20px/1 Consolas, monospace; box-shadow: var(--inset); }
+            .label { font-size: 12px; font-weight: 500; line-height: 1.4; letter-spacing: .04em; color: var(--muted); text-transform: uppercase; }
+            .muted { color: var(--muted); }
+            .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
+
+            .chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 2px 10px;
+              font-size: 12px; font-weight: 500; line-height: 1.6; white-space: nowrap;
+              background: rgba(148,163,184,.12); color: #cbd5e1; }
+            .chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+            .chip.ok { background: rgba(34,197,94,.15); color: #4ade80; }
+            .chip.warn { background: rgba(245,158,11,.15); color: #fbbf24; }
+            .chip.bad { background: rgba(239,68,68,.15); color: #f87171; }
+            .chip.plain::before { display: none; }
+
+            .card { min-width: 0; background: rgba(30,41,59,.5); border: 1px solid var(--line); border-radius: 12px; }
+            .connection { padding: 24px; }
+            #login { display: grid; grid-template-columns: minmax(160px, 1fr) auto auto; align-items: end; gap: 8px; }
+            #status { margin-top: 16px; min-height: 22px; overflow-wrap: anywhere; color: var(--muted); }
+            #status.error { color: #fca5a5; white-space: pre-wrap; }
+            #status.ready { color: #4ade80; }
+
+            #panel { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+            .section-head { padding: 16px 24px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
+            .section-head .count { margin-left: auto; }
+            .section-body { padding: 24px; }
             .wide { grid-column: 1 / -1; }
             form.editor { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: 16px; }
-            label.field { display: flex; flex-direction: column; gap: 7px; color: #c5d0d5; font-weight: 500; }
-            label.check { display: flex; align-items: center; gap: 8px; min-height: 24px; color: #c5d0d5; }
+            label.field { display: flex; flex-direction: column; gap: 8px; color: #cbd5e1; font-weight: 500; }
+            label.check { display: flex; align-items: center; gap: 8px; min-height: 38px; color: #cbd5e1; cursor: pointer; }
             .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-            .primary { color: #10251f; background: var(--accent); border-color: var(--accent); }
-            .primary:hover { background: #a3ddce; border-color: #a3ddce; }
-            ul { list-style: none; padding: 0; margin: 22px 0 0; }
-            li { padding: 16px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-            li .entry-title { display: block; padding: 0; border: 0; background: none; text-align: left;
-              font-weight: 600; color: var(--text); margin-bottom: 12px; }
-            .entry-title:hover { color: var(--accent); }
-            .tag-options { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; margin: 10px 0; }
-            .tag-options label { display: flex; align-items: center; gap: 6px; }
-            .entry-detail { color: var(--muted); margin: 4px 0 12px; font-size: 13px; }
-            .entry-name { font-weight: 600; }
-            .badge { display: inline-block; font-size: 11px; color: var(--accent); border: 1px solid #43645b;
-              padding: 1px 7px; border-radius: 4px; margin-left: 9px; vertical-align: 1px; }
-            .danger { color: #ffb4ad; }
-            .empty { color: var(--muted); padding: 20px 0 0; font-size: 13px; }
+            .actions:empty { display: none; }
+            .entry-detail:last-child, .entry-detail:has(+ .actions:empty) { margin-bottom: 0; }
+
+            ul { list-style: none; padding: 0; margin: 24px 0 0; display: grid; gap: 8px; }
+            li.entry { padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: rgba(15,23,42,.45);
+              overflow-wrap: anywhere; transition: background-color .3s ease-out, border-color .3s ease-out; }
+            li.entry:hover { background: var(--slate-800); border-color: var(--line-strong); }
+            .entry-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+            .entry-title { padding: 0; border: 0; background: none; box-shadow: none; text-align: left; font-weight: 600; color: var(--text); }
+            .entry-title:hover { background: none; color: var(--blue-500); }
+            .entry-id { font: 12px Consolas, monospace; color: var(--muted); }
+            .entry-detail { color: var(--muted); margin: 8px 0 16px; font-size: 13px; }
+            .tag-options { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+            .tag-options label { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px;
+              border: 1px solid var(--slate-700); color: #cbd5e1; cursor: pointer; font-size: 13px; transition: all .2s ease-out; }
+            .tag-options label:hover { border-color: var(--slate-500); }
+            .tag-options label:has(input:checked) { border-color: rgba(59,130,246,.6); background: rgba(59,130,246,.15); color: #bfdbfe; }
+            .tag-options input { width: 14px; height: 14px; }
+            .empty { color: var(--muted); padding: 24px; font-size: 13px; text-align: center;
+              border: 1px dashed var(--line-strong); border-radius: 12px; }
             .note { margin-top: 16px; color: var(--muted); font-size: 12px; }
-            #issuedResult { border: 1px solid #507c6f; background: #172a25; border-radius: 6px; padding: 16px; margin-top: 20px; }
-            pre { overflow-wrap: anywhere; white-space: pre-wrap; font: 12px/1.8 Consolas, monospace; margin: 8px 0 14px; }
+            #issuedResult { border: 1px solid rgba(59,130,246,.4); background: rgba(59,130,246,.08); border-radius: 12px; padding: 16px; margin-top: 24px; }
+            pre { overflow-wrap: anywhere; white-space: pre-wrap; font: 12px/1.8 Consolas, monospace; margin: 8px 0 16px;
+              padding: 8px 12px; border-radius: 8px; background: var(--deep); border: 1px solid var(--line); }
             #settings { grid-template-columns: minmax(160px, 1fr) 160px auto; }
+
             @media (max-width: 767px) {
-              .shell { padding: 20px 16px 40px; }
+              .shell { padding: 24px 16px 48px; }
               .topbar { align-items: flex-start; }
-              .topbar > .muted { display: none; }
               #panel { grid-template-columns: 1fr; }
-              .section-head, .section-body, .connection { padding: 18px; }
+              .section-head, .section-body, .connection { padding: 16px; }
               form.editor, #settings { grid-template-columns: 1fr; }
               #login { grid-template-columns: 1fr 1fr; }
               #login .field { grid-column: 1 / -1; }
+            }
+            @media (prefers-reduced-motion: reduce) {
+              *, *::before, *::after { transition: none !important; }
+              button:active { transform: none; }
             }
           </style>
         </head>
@@ -99,22 +135,22 @@ public static class AdminPage
           <div class="shell">
           <header class="topbar">
             <div class="brand"><div class="mark" aria-hidden="true">#</div><div>
-              <h1>消息站管理</h1><p class="muted">MessageBox / 控制台</p>
+              <h1>消息站管理</h1><p class="label">MessageBox Console</p>
             </div></div>
-            <span class="muted">集中管理，按需订阅</span>
+            <span id="connChip" class="chip">未连接</span>
           </header>
-          <div class="connection">
+          <div class="card connection">
           <form id="login">
             <label class="field" for="adminToken">管理员令牌
               <input id="adminToken" type="password" autocomplete="current-password" placeholder="输入管理员令牌" required>
             </label>
             <button class="primary">连接</button>
-            <button id="logout" type="button">退出</button>
+            <button id="logout" type="button" class="ghost">退出</button>
           </form>
           <p id="status" class="muted" role="status">请输入管理员令牌。</p>
           </div>
           <main id="panel" hidden>
-            <section class="wide">
+            <section class="card wide">
               <div class="section-head"><h2>消息站</h2></div>
               <div class="section-body">
               <form id="settings" class="editor">
@@ -124,31 +160,31 @@ public static class AdminPage
               </form>
               </div>
             </section>
-            <section>
-              <div class="section-head"><h2>频道</h2><span class="count" id="channelCount"></span></div>
+            <section class="card">
+              <div class="section-head"><h2>频道</h2><span class="chip plain count" id="channelCount"></span></div>
               <div class="section-body">
               <form id="channelForm" class="editor">
                 <label class="field">固定标识<input name="id" placeholder="例如 general" pattern="[a-z0-9_\-]+" required></label>
                 <label class="field">显示名称<input name="name" placeholder="例如 常规" maxlength="120" required></label>
-                <div class="actions wide"><button>保存频道</button></div>
+                <div class="actions wide"><button class="primary">保存频道</button></div>
               </form>
               <ul id="channels"></ul>
               <p class="note">频道标签限制发送；订阅标签只筛选消息，不隔离正文。</p>
               </div>
             </section>
-            <section>
-              <div class="section-head"><h2>标签</h2><span class="count" id="tagCount"></span></div>
+            <section class="card">
+              <div class="section-head"><h2>标签</h2><span class="chip plain count" id="tagCount"></span></div>
               <div class="section-body">
               <form id="tagForm" class="editor">
                 <label class="field">固定标识<input name="id" placeholder="例如 build" pattern="[a-z0-9_\-]+" required></label>
                 <label class="field">显示名称<input name="name" placeholder="例如 构建" maxlength="120" required></label>
-                <div class="actions wide"><button>保存标签</button></div>
+                <div class="actions wide"><button class="primary">保存标签</button></div>
               </form>
               <ul id="tags"></ul>
               </div>
             </section>
-            <section class="wide">
-              <div class="section-head"><h2>订阅和 API 密钥</h2><span class="count" id="credentialCount"></span></div>
+            <section class="card wide">
+              <div class="section-head"><h2>订阅和 API 密钥</h2><span class="chip ok count" id="credentialCount"></span></div>
               <div class="section-body">
               <form id="credentialForm" class="editor">
                 <label class="field">名称<input name="name" placeholder="例如 工作电脑" maxlength="120" required></label>
@@ -197,10 +233,18 @@ public static class AdminPage
               return response.status === 204 ? null : response.json();
             }
             function report(error) { status.textContent = error.message; status.className = 'error'; }
-            function showReady() { status.textContent = '已连接'; status.className = 'ready'; $('#panel').hidden = false; }
+            function setConnection(text, state) {
+              const chip = $('#connChip'); chip.textContent = text; chip.className = state ? `chip ${state}` : 'chip';
+            }
+            function showReady() { status.textContent = '已连接'; status.className = 'ready'; setConnection('已连接', 'ok'); $('#panel').hidden = false; }
             function clearIssued() { issuedValue = ''; $('#tokenResult').textContent = ''; $('#issuedResult').hidden = true; }
             function emptyList(list, text) {
               const item = document.createElement('li'); item.className = 'empty'; item.textContent = text; list.append(item);
+            }
+            function entryHead(item, title, id) {
+              const head = document.createElement('div'); head.className = 'entry-head';
+              const code = document.createElement('span'); code.className = 'entry-id'; code.textContent = id;
+              head.append(title, code); item.append(head); return head;
             }
             async function load() {
               const [settings, channels, tags, credentials] = await Promise.all([
@@ -221,14 +265,14 @@ public static class AdminPage
               const list = $('#channels'); list.replaceChildren();
               if (!channels.length) emptyList(list, '还没有频道，在上方创建第一个。');
               for (const channel of channels) {
-                const item = document.createElement('li');
+                const item = document.createElement('li'); item.className = 'entry';
                 const title = document.createElement('button');
-                title.type = 'button'; title.className = 'entry-title'; title.textContent = `# ${channel.name} (${channel.id})`;
+                title.type = 'button'; title.className = 'entry-title'; title.textContent = `# ${channel.name}`; title.title = '编辑名称';
                 title.onclick = () => {
                   $('#channelForm').elements.id.value = channel.id;
                   $('#channelForm').elements.name.value = channel.name;
                 };
-                item.append(title);
+                entryHead(item, title, channel.id);
                 const options = document.createElement('div'); options.className = 'tag-options';
                 const selected = new Set(channel.tagIds);
                 for (const tag of tags) {
@@ -241,6 +285,7 @@ public static class AdminPage
                 item.append(options);
                 const save = document.createElement('button');
                 save.type = 'button'; save.textContent = '保存标签分配';
+                if (!tags.length) { options.className = 'hint tag-options'; options.textContent = '还没有标签可分配。'; save.hidden = true; }
                 save.onclick = async () => {
                   try {
                     const tagIds = [...item.querySelectorAll('input:checked')].map(input => input.value);
@@ -255,30 +300,34 @@ public static class AdminPage
               const list = $('#tags'); list.replaceChildren();
               if (!tags.length) emptyList(list, '还没有标签，未打标签的消息归入「未分类」。');
               for (const tag of tags) {
-                const item = document.createElement('li');
+                const item = document.createElement('li'); item.className = 'entry';
                 const edit = document.createElement('button');
-                edit.type = 'button'; edit.className = 'entry-title'; edit.textContent = `${tag.name} (${tag.id})`;
+                edit.type = 'button'; edit.className = 'entry-title'; edit.textContent = tag.name; edit.title = '编辑名称';
                 edit.onclick = () => {
                   $('#tagForm').elements.id.value = tag.id;
                   $('#tagForm').elements.name.value = tag.name;
                 };
-                item.append(edit); list.append(item);
+                entryHead(item, edit, tag.id); list.append(item);
               }
             }
             function renderCredentials(credentials) {
               const list = $('#credentials'); list.replaceChildren();
               if (!credentials.length) emptyList(list, '还没有凭据，在上方签发订阅或发布密钥。');
               for (const credential of credentials) {
-                const item = document.createElement('li');
+                const item = document.createElement('li'); item.className = 'entry';
                 const detail = credential.allChannels
                   ? '全部频道' : `频道：${[...credential.channelIds].join(', ') || '无'}`;
                 const tags = credential.allTags
                   ? '全部标签' : `标签：${[...credential.tagIds].join(', ') || '无'}`;
                 const name = document.createElement('span'); name.className = 'entry-name'; name.textContent = credential.name;
-                const badge = document.createElement('span'); badge.className = 'badge';
-                badge.textContent = credential.isRevoked ? '已撤销' : credential.kind === 'subscription' ? '订阅' : '发布密钥';
+                const kind = document.createElement('span'); kind.className = 'chip plain';
+                kind.textContent = credential.kind === 'subscription' ? '订阅' : '发布密钥';
+                const state = document.createElement('span');
+                state.className = credential.isRevoked ? 'chip bad' : 'chip ok';
+                state.textContent = credential.isRevoked ? '已撤销' : '有效';
+                const head = document.createElement('div'); head.className = 'entry-head'; head.append(name, kind, state);
                 const description = document.createElement('p'); description.className = 'entry-detail'; description.textContent = `${detail} / ${tags}`;
-                item.append(name, badge, description);
+                item.append(head, description);
                 const actions = document.createElement('div'); actions.className = 'actions'; item.append(actions);
                 if (!credential.isRevoked && credential.id !== 'bootstrap-publisher') {
                   const edit = document.createElement('button');
@@ -313,12 +362,12 @@ public static class AdminPage
             $('#login').onsubmit = async (event) => {
               event.preventDefault();
               sessionStorage.setItem('adminToken', $('#adminToken').value);
-              try { await load(); } catch (error) { $('#panel').hidden = true; report(error); }
+              try { await load(); } catch (error) { $('#panel').hidden = true; setConnection('连接失败', 'bad'); report(error); }
             };
             $('#adminToken').value = sessionStorage.getItem('adminToken') || '';
-            if ($('#adminToken').value) load().catch(error => { sessionStorage.removeItem('adminToken'); report(error); });
+            if ($('#adminToken').value) load().catch(error => { sessionStorage.removeItem('adminToken'); setConnection('连接失败', 'bad'); report(error); });
             $('#logout').onclick = () => {
-              sessionStorage.removeItem('adminToken'); $('#adminToken').value = ''; $('#panel').hidden = true;
+              sessionStorage.removeItem('adminToken'); $('#adminToken').value = ''; $('#panel').hidden = true; setConnection('未连接');
               clearIssued(); $('#cancelEdit').click(); status.textContent = '已退出'; status.className = 'muted';
             };
             $('#dismissToken').onclick = clearIssued;

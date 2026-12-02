@@ -48,11 +48,12 @@ app.MapGet("/", () => Results.Redirect("/admin"));
 app.MapGet("/admin", () => Results.Content(AdminPage.Html, "text/html; charset=utf-8"));
 app.MapGet("/subscribe", () => Results.Content(
         """
-        <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <!doctype html><html lang="zh-CN" style="color-scheme:dark;background:radial-gradient(ellipse 900px 420px at 50% -120px,rgba(59,130,246,.12),transparent 70%) no-repeat,#0f172a"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="referrer" content="no-referrer"><title>添加订阅</title>
-        <body style="color-scheme:dark;background:#111416;color:#e6edef;font:16px/1.8 system-ui;padding:10vw">
-        <h1>添加到消息盒子</h1><p>复制地址栏中的完整订阅链接，在桌面客户端选择「添加订阅」。</p>
-        <p>链接包含访问令牌，请勿公开分享。</p></body></html>
+        <body style="margin:0;color:#e2e8f0;font:16px/1.6 Inter,system-ui,'Segoe UI','Microsoft YaHei',sans-serif;padding:10vw">
+        <main style="max-width:640px;margin:auto;padding:24px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:rgba(30,41,59,.5)">
+        <h1 style="margin:0 0 16px;font-size:20px;font-weight:600">添加到消息盒子</h1><p>复制地址栏中的完整订阅链接，在桌面客户端选择「添加订阅」。</p>
+        <p style="color:#94a3b8;font-size:14px">链接包含访问令牌，请勿公开分享。</p></main></body></html>
         """,
         "text/html; charset=utf-8"
     ));
