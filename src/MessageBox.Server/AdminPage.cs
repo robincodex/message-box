@@ -108,6 +108,13 @@ public static class AdminPage
             .tag-options label:hover { border-color: var(--slate-500); }
             .tag-options label:has(input:checked) { border-color: rgba(59,130,246,.6); background: rgba(59,130,246,.15); color: #bfdbfe; }
             .tag-options input { width: 14px; height: 14px; }
+            .scope { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 12px 16px; border: 1px solid var(--line);
+              border-radius: 12px; background: rgba(15,23,42,.35); }
+            .scope-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+            .scope-title { font-weight: 600; color: #cbd5e1; }
+            .scope label.check { min-height: 0; }
+            .scope .tag-options { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+            .entry-head .danger { margin-left: auto; padding: 4px 12px; font-size: 13px; }
             .empty { color: var(--muted); padding: 24px; font-size: 13px; text-align: center;
               border: 1px dashed var(--line-strong); border-radius: 12px; }
             .note { margin-top: 16px; color: var(--muted); font-size: 12px; }
@@ -192,10 +199,16 @@ public static class AdminPage
                   <option value="subscription">订阅</option>
                   <option value="publisher">API 密钥</option>
                 </select></label>
-                <label class="check"><input name="allChannels" type="checkbox" checked> 全部频道（含以后新增）</label>
-                <label class="field">指定频道<input name="channelIds" placeholder="general, alerts"></label>
-                <label class="check"><input name="allTags" type="checkbox" checked> 全部标签（含以后新增）</label>
-                <label class="field">指定标签<input name="tagIds" placeholder="build, uncategorized"><span class="hint">逗号分隔；uncategorized 表示未分类</span></label>
+                <fieldset class="scope">
+                  <div class="scope-head"><span class="scope-title">频道范围</span>
+                    <label class="check"><input name="allChannels" type="checkbox" checked> 全部频道（含以后新增）</label></div>
+                  <div id="channelPicker" class="tag-options" role="group" aria-label="指定频道"></div>
+                </fieldset>
+                <fieldset class="scope">
+                  <div class="scope-head"><span class="scope-title">标签范围</span>
+                    <label class="check"><input name="allTags" type="checkbox" checked> 全部标签（含以后新增）</label></div>
+                  <div id="tagPicker" class="tag-options" role="group" aria-label="指定标签"></div>
+                </fieldset>
                 <div class="actions wide">
                   <button type="submit" class="primary">签发凭据</button>
                   <button id="cancelEdit" type="button" hidden>取消修改</button>
@@ -217,8 +230,11 @@ public static class AdminPage
             const status = $('#status');
             let editingId = null;
             let issuedValue = '';
+            let catalog = { channels: [], tags: [] };
             const formValues = (form) => Object.fromEntries(new FormData(form));
-            const splitIds = (value) => value.split(',').map(x => x.trim()).filter(Boolean);
+            const pickedIds = (picker) => [...picker.querySelectorAll('input:checked')].map(input => input.value);
+            const scopeTags = () => [...catalog.tags, { id: 'uncategorized', name: '未分类' }];
+            const nameOf = (items, id) => items.find(item => item.id === id)?.name ?? id;
             async function api(path, method = 'GET', body) {
               const headers = { 'X-Admin-Token': sessionStorage.getItem('adminToken') || '' };
               if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -246,6 +262,45 @@ public static class AdminPage
               const code = document.createElement('span'); code.className = 'entry-id'; code.textContent = id;
               head.append(title, code); item.append(head); return head;
             }
+            function deleteButton(kind, entry, path) {
+              const button = document.createElement('button');
+              button.type = 'button'; button.className = 'danger'; button.textContent = '删除';
+              button.onclick = async () => {
+                if (!confirm(`删除${kind}“${entry.name}”？\n已保存的消息会保留，但相关的标签分配和凭据授权会被移除。`)) return;
+                try { await api(`${path}/${encodeURIComponent(entry.id)}`, 'DELETE'); await load(); }
+                catch (error) { report(error); }
+              };
+              return button;
+            }
+            function renderPicker(picker, items, selected, emptyText) {
+              picker.replaceChildren();
+              if (!items.length) {
+                const hint = document.createElement('span'); hint.className = 'hint'; hint.textContent = emptyText; picker.append(hint); return;
+              }
+              for (const entry of items) {
+                const label = document.createElement('label'); label.title = entry.id;
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox'; checkbox.value = entry.id; checkbox.checked = selected.has(entry.id);
+                label.append(checkbox, document.createTextNode(entry.name));
+                picker.append(label);
+              }
+            }
+            function syncScopePickers() {
+              const form = $('#credentialForm');
+              $('#channelPicker').hidden = form.elements.allChannels.checked;
+              $('#tagPicker').hidden = form.elements.allTags.checked;
+            }
+            function renderScopePickers(channelIds, tagIds) {
+              renderPicker($('#channelPicker'), catalog.channels, new Set(channelIds), '还没有频道，请先在「频道」中创建。');
+              renderPicker($('#tagPicker'), scopeTags(), new Set(tagIds), '');
+              syncScopePickers();
+            }
+            function resetCredentialForm() {
+              editingId = null;
+              const form = $('#credentialForm'); form.reset(); form.elements.kind.disabled = false;
+              form.querySelector('button[type=submit]').textContent = '签发凭据'; $('#cancelEdit').hidden = true;
+              renderScopePickers([], []);
+            }
             async function load() {
               const [settings, channels, tags, credentials] = await Promise.all([
                 api('/settings'), api('/channels'), api('/tags'), api('/credentials')
@@ -253,6 +308,8 @@ public static class AdminPage
               const settingsForm = $('#settings');
               settingsForm.elements.name.value = settings.name;
               settingsForm.elements.retentionDays.value = settings.retentionDays;
+              catalog = { channels, tags };
+              renderScopePickers(pickedIds($('#channelPicker')), pickedIds($('#tagPicker')));
               renderChannels(channels, tags);
               renderTags(tags);
               renderCredentials(credentials);
@@ -272,7 +329,7 @@ public static class AdminPage
                   $('#channelForm').elements.id.value = channel.id;
                   $('#channelForm').elements.name.value = channel.name;
                 };
-                entryHead(item, title, channel.id);
+                entryHead(item, title, channel.id).append(deleteButton('频道', channel, '/channels'));
                 const options = document.createElement('div'); options.className = 'tag-options';
                 const selected = new Set(channel.tagIds);
                 for (const tag of tags) {
@@ -307,7 +364,7 @@ public static class AdminPage
                   $('#tagForm').elements.id.value = tag.id;
                   $('#tagForm').elements.name.value = tag.name;
                 };
-                entryHead(item, edit, tag.id); list.append(item);
+                entryHead(item, edit, tag.id).append(deleteButton('标签', tag, '/tags')); list.append(item);
               }
             }
             function renderCredentials(credentials) {
@@ -316,9 +373,9 @@ public static class AdminPage
               for (const credential of credentials) {
                 const item = document.createElement('li'); item.className = 'entry';
                 const detail = credential.allChannels
-                  ? '全部频道' : `频道：${[...credential.channelIds].join(', ') || '无'}`;
+                  ? '全部频道' : `频道：${[...credential.channelIds].map(id => nameOf(catalog.channels, id)).join('、') || '无'}`;
                 const tags = credential.allTags
-                  ? '全部标签' : `标签：${[...credential.tagIds].join(', ') || '无'}`;
+                  ? '全部标签' : `标签：${[...credential.tagIds].map(id => nameOf(scopeTags(), id)).join('、') || '无'}`;
                 const name = document.createElement('span'); name.className = 'entry-name'; name.textContent = credential.name;
                 const kind = document.createElement('span'); kind.className = 'chip plain';
                 kind.textContent = credential.kind === 'subscription' ? '订阅' : '发布密钥';
@@ -340,9 +397,8 @@ public static class AdminPage
                     form.elements.kind.value = credential.kind;
                     form.elements.kind.disabled = true;
                     form.elements.allChannels.checked = credential.allChannels;
-                    form.elements.channelIds.value = [...credential.channelIds].join(', ');
                     form.elements.allTags.checked = credential.allTags;
-                    form.elements.tagIds.value = [...credential.tagIds].join(', ');
+                    renderScopePickers(credential.channelIds, credential.tagIds);
                     form.querySelector('button[type=submit]').textContent = '保存修改';
                     $('#cancelEdit').hidden = false;
                     form.scrollIntoView({ block: 'center' });
@@ -399,14 +455,15 @@ public static class AdminPage
               const body = {
                 name: values.name, kind: form.elements.kind.value,
                 allChannels: form.elements.allChannels.checked,
-                channelIds: splitIds(values.channelIds || ''),
+                channelIds: form.elements.allChannels.checked ? [] : pickedIds($('#channelPicker')),
                 allTags: form.elements.allTags.checked,
-                tagIds: splitIds(values.tagIds || '')
+                tagIds: form.elements.allTags.checked ? [] : pickedIds($('#tagPicker'))
               };
+              if (!body.allChannels && !body.channelIds.length) { report(new Error('请至少选择一个频道，或勾选全部频道。')); return; }
+              if (!body.allTags && !body.tagIds.length) { report(new Error('请至少选择一个标签，或勾选全部标签。')); return; }
               try {
                 if (editingId) {
                   await api(`/credentials/${encodeURIComponent(editingId)}`, 'PUT', body);
-                  editingId = null;
                 } else {
                   const issued = await api('/credentials', 'POST', body);
                   issuedValue = issued.credential.kind === 'subscription'
@@ -414,17 +471,13 @@ public static class AdminPage
                   $('#tokenResult').textContent = issuedValue;
                   $('#issuedResult').hidden = false;
                 }
-                form.reset(); form.elements.kind.disabled = false;
-                form.querySelector('button[type=submit]').textContent = '签发凭据';
-                $('#cancelEdit').hidden = true;
+                resetCredentialForm();
                 await load();
               } catch (error) { report(error); }
             };
-            $('#cancelEdit').onclick = () => {
-              editingId = null;
-              const form = $('#credentialForm'); form.reset(); form.elements.kind.disabled = false;
-              form.querySelector('button[type=submit]').textContent = '签发凭据'; $('#cancelEdit').hidden = true;
-            };
+            $('#cancelEdit').onclick = resetCredentialForm;
+            $('#credentialForm').elements.allChannels.onchange = syncScopePickers;
+            $('#credentialForm').elements.allTags.onchange = syncScopePickers;
             for (const form of document.forms) {
               const submit = form.onsubmit;
               if (!submit) continue;

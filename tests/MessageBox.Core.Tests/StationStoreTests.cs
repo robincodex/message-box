@@ -303,4 +303,153 @@ public sealed class StationStoreTests
 
         Assert.Equal("credential_not_active", exception.Code);
     }
+
+    /// <summary>
+    /// 验证删除频道只标记数据库记录，并同时撤除其标签分配和凭据显式授权；同标识重新保存即恢复。
+    /// </summary>
+    [Fact]
+    public void DeleteChannel_SoftDeletesAndRemovesReferences()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        station.SaveChannel("general", "General");
+        station.SaveChannel("alerts", "Alerts");
+        station.SaveTag("build", "Build");
+        station.SetChannelTags("general", ["build"]);
+        IssuedCredential issued = station.IssueCredential(
+            "Subscription",
+            CredentialKinds.Subscription,
+            new CredentialScope
+            {
+                ChannelIds = new HashSet<string>(["alerts", "general"], StringComparer.Ordinal),
+                AllTags = true,
+            }
+        );
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+
+        Assert.True(station.DeleteChannel("general"));
+        Assert.False(station.DeleteChannel("general"));
+
+        Assert.Equal(["alerts"], station.GetChannels().Select(channel => channel.Id));
+        Assert.Null(station.GetChannelPolicy("general"));
+        Assert.Equal(["alerts"], station.GetChannelTags().Keys);
+        Assert.Equal(
+            new HashSet<string>(["alerts"], StringComparer.Ordinal),
+            station.Authenticate(issued.Token)!.Scope.ChannelIds
+        );
+        Assert.Equal(
+            fixture.Clock.GetUtcNow().ToUnixTimeMilliseconds(),
+            QueryScalar(fixture, "SELECT deleted_at_unix_ms FROM channels WHERE id = 'general';")
+        );
+        Assert.Equal(
+            "channel_not_found",
+            Assert
+                .Throws<MessageValidationException>(() =>
+                    station.SetChannelTags("general", ["build"])
+                )
+                .Code
+        );
+
+        station.SaveChannel("general", "General again");
+        Assert.Equal("General again", station.GetChannels().Single(c => c.Id == "general").Name);
+        Assert.Empty(station.GetChannelPolicy("general")!.AllowedTagIds);
+    }
+
+    /// <summary>
+    /// 验证删除标签只标记数据库记录，并从频道分配和凭据显式授权中移除。
+    /// </summary>
+    [Fact]
+    public void DeleteTag_SoftDeletesAndRemovesReferences()
+    {
+        using var fixture = new StoreFixture();
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+        station.SaveChannel("general", "General");
+        station.SaveTag("build", "Build");
+        station.SaveTag("ops", "Ops");
+        station.SetChannelTags("general", ["build", "ops"]);
+        IssuedCredential issued = station.IssueCredential(
+            "Publisher",
+            CredentialKinds.Publisher,
+            new CredentialScope
+            {
+                AllChannels = true,
+                TagIds = new HashSet<string>(["build", "ops"], StringComparer.Ordinal),
+            }
+        );
+
+        Assert.True(station.DeleteTag("build"));
+        Assert.False(station.DeleteTag("missing"));
+
+        Assert.Equal(["ops"], station.GetTags().Select(tag => tag.Id));
+        Assert.Equal(
+            new HashSet<string>(["ops"], StringComparer.Ordinal),
+            station.GetChannelPolicy("general")!.AllowedTagIds
+        );
+        Assert.Equal(
+            new HashSet<string>(["ops"], StringComparer.Ordinal),
+            station.Authenticate(issued.Token)!.Scope.TagIds
+        );
+        Assert.Equal(1L, QueryScalar(fixture, "SELECT COUNT(*) FROM tags WHERE id = 'build';"));
+        Assert.Equal(
+            "tag_not_found",
+            Assert
+                .Throws<MessageValidationException>(() =>
+                    station.SetChannelTags("general", ["build"])
+                )
+                .Code
+        );
+    }
+
+    /// <summary>
+    /// 验证旧版数据库在打开时补齐软删除列，并可直接删除既有频道。
+    /// </summary>
+    [Fact]
+    public void Constructor_MigratesLegacyCatalogTables()
+    {
+        using var fixture = new StoreFixture();
+        Execute(
+            fixture,
+            """
+            CREATE TABLE channels (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);
+            CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                created_at_unix_ms INTEGER NOT NULL, updated_at_unix_ms INTEGER NOT NULL);
+            INSERT INTO channels VALUES ('legacy', 'Legacy', 0, 0);
+            """
+        );
+
+        var station = new StationStore(fixture.DatabasePath, fixture.Clock);
+
+        Assert.Equal("legacy", Assert.Single(station.GetChannels()).Id);
+        Assert.True(station.DeleteChannel("legacy"));
+        Assert.Empty(station.GetChannels());
+    }
+
+    /// <summary>
+    /// 在测试数据库上直接执行 SQL。
+    /// </summary>
+    /// <param name="fixture">测试数据库夹具。</param>
+    /// <param name="sql">待执行的 SQL。</param>
+    private static void Execute(StoreFixture fixture, string sql) => QueryScalar(fixture, sql);
+
+    /// <summary>
+    /// 绕过存储层直接读取测试数据库中的单个值。
+    /// </summary>
+    /// <param name="fixture">测试数据库夹具。</param>
+    /// <param name="sql">返回单个值的查询。</param>
+    /// <returns>查询结果的第一行第一列。</returns>
+    private static object? QueryScalar(StoreFixture fixture, string sql)
+    {
+        using var connection = new SqliteConnection(
+            new SqliteConnectionStringBuilder
+            {
+                DataSource = fixture.DatabasePath,
+                Pooling = false,
+            }.ToString()
+        );
+        connection.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar();
+    }
 }

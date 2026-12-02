@@ -33,13 +33,15 @@ public sealed class StationStore
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             created_at_unix_ms INTEGER NOT NULL,
-            updated_at_unix_ms INTEGER NOT NULL
+            updated_at_unix_ms INTEGER NOT NULL,
+            deleted_at_unix_ms INTEGER
         );
         CREATE TABLE IF NOT EXISTS tags (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             created_at_unix_ms INTEGER NOT NULL,
-            updated_at_unix_ms INTEGER NOT NULL
+            updated_at_unix_ms INTEGER NOT NULL,
+            deleted_at_unix_ms INTEGER
         );
         CREATE TABLE IF NOT EXISTS channel_tags (
             channel_id TEXT NOT NULL,
@@ -71,6 +73,15 @@ public sealed class StationStore
             PRIMARY KEY (credential_id, tag_id),
             FOREIGN KEY (credential_id) REFERENCES credentials(id) ON DELETE CASCADE
         );
+        """;
+
+    /// <summary>
+    /// 获取读取频道当前有效标签分配的查询，已删除标签不会出现在结果中。
+    /// </summary>
+    private const string ActiveChannelTagsSql = """
+        SELECT ct.tag_id FROM channel_tags ct
+        JOIN tags t ON t.id = ct.tag_id AND t.deleted_at_unix_ms IS NULL
+        WHERE ct.channel_id = @ChannelId ORDER BY ct.tag_id;
         """;
 
     /// <summary>
@@ -106,6 +117,24 @@ public sealed class StationStore
 
         using var connection = OpenConnection();
         connection.Execute(SchemaSql);
+        EnsureSoftDeleteColumn(connection, "channels");
+        EnsureSoftDeleteColumn(connection, "tags");
+    }
+
+    /// <summary>
+    /// 为旧版数据库中的目录表补充软删除时间列。
+    /// </summary>
+    /// <param name="connection">已打开的数据库连接。</param>
+    /// <param name="table">固定的目录表名。</param>
+    private static void EnsureSoftDeleteColumn(SqliteConnection connection, string table)
+    {
+        bool exists = connection
+            .Query<string>($"SELECT name FROM pragma_table_info('{table}');")
+            .Contains("deleted_at_unix_ms", StringComparer.Ordinal);
+        if (!exists)
+        {
+            connection.Execute($"ALTER TABLE {table} ADD COLUMN deleted_at_unix_ms INTEGER;");
+        }
     }
 
     /// <summary>
@@ -250,7 +279,7 @@ public sealed class StationStore
                 SELECT id AS Id, name AS Name,
                        created_at_unix_ms AS CreatedAtUnixMs,
                        updated_at_unix_ms AS UpdatedAtUnixMs
-                FROM channels ORDER BY id;
+                FROM channels WHERE deleted_at_unix_ms IS NULL ORDER BY id;
                 """
             )
             .Select(row => new ChannelDefinition
@@ -276,7 +305,7 @@ public sealed class StationStore
                 SELECT id AS Id, name AS Name,
                        created_at_unix_ms AS CreatedAtUnixMs,
                        updated_at_unix_ms AS UpdatedAtUnixMs
-                FROM tags ORDER BY id;
+                FROM tags WHERE deleted_at_unix_ms IS NULL ORDER BY id;
                 """
             )
             .Select(row => new TagDefinition
@@ -299,7 +328,7 @@ public sealed class StationStore
         using var connection = OpenConnection();
         bool exists =
             connection.ExecuteScalar<long>(
-                "SELECT COUNT(*) FROM channels WHERE id = @ChannelId;",
+                "SELECT COUNT(*) FROM channels WHERE id = @ChannelId AND deleted_at_unix_ms IS NULL;",
                 new { ChannelId = channelId }
             ) > 0;
         if (!exists)
@@ -308,10 +337,7 @@ public sealed class StationStore
         }
 
         string[] allowedTags = connection
-            .Query<string>(
-                "SELECT tag_id FROM channel_tags WHERE channel_id = @ChannelId ORDER BY tag_id;",
-                new { ChannelId = channelId }
-            )
+            .Query<string>(ActiveChannelTagsSql, new { ChannelId = channelId })
             .ToArray();
         return new ChannelPublishPolicy
         {
@@ -320,7 +346,7 @@ public sealed class StationStore
     }
 
     /// <summary>
-    /// 创建频道或更新既有频道名称，但不改变其标识。
+    /// 创建频道、恢复已删除频道或更新既有频道名称，但不改变其标识。
     /// </summary>
     /// <param name="id">符合协议标识格式的频道标识。</param>
     /// <param name="name">频道显示名称。</param>
@@ -335,7 +361,8 @@ public sealed class StationStore
             """
             INSERT INTO channels (id, name, created_at_unix_ms, updated_at_unix_ms)
             VALUES (@Id, @Name, @Now, @Now)
-            ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at_unix_ms = excluded.updated_at_unix_ms;
+            ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at_unix_ms = excluded.updated_at_unix_ms,
+                deleted_at_unix_ms = NULL;
             """,
             new
             {
@@ -347,7 +374,7 @@ public sealed class StationStore
     }
 
     /// <summary>
-    /// 创建标签或更新既有标签名称，但不改变其标识。
+    /// 创建标签、恢复已删除标签或更新既有标签名称，但不改变其标识。
     /// </summary>
     /// <param name="id">符合协议标识格式且非保留值的标签标识。</param>
     /// <param name="name">标签显示名称。</param>
@@ -367,7 +394,8 @@ public sealed class StationStore
             """
             INSERT INTO tags (id, name, created_at_unix_ms, updated_at_unix_ms)
             VALUES (@Id, @Name, @Now, @Now)
-            ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at_unix_ms = excluded.updated_at_unix_ms;
+            ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at_unix_ms = excluded.updated_at_unix_ms,
+                deleted_at_unix_ms = NULL;
             """,
             new
             {
@@ -392,7 +420,7 @@ public sealed class StationStore
         using var transaction = connection.BeginTransaction(deferred: false);
         if (
             connection.ExecuteScalar<long>(
-                "SELECT COUNT(*) FROM channels WHERE id = @ChannelId;",
+                "SELECT COUNT(*) FROM channels WHERE id = @ChannelId AND deleted_at_unix_ms IS NULL;",
                 new { ChannelId = channelId },
                 transaction
             ) == 0
@@ -421,6 +449,61 @@ public sealed class StationStore
         }
 
         transaction.Commit();
+    }
+
+    /// <summary>
+    /// 将频道标记为已删除，并移除其标签分配和凭据中的显式授权；已保存消息不受影响。
+    /// </summary>
+    /// <param name="id">待删除频道标识。</param>
+    /// <returns>存在未删除频道时返回 true，否则返回 false。</returns>
+    public bool DeleteChannel(string id) =>
+        SoftDelete(
+            "UPDATE channels SET deleted_at_unix_ms = @Now, updated_at_unix_ms = @Now WHERE id = @Id AND deleted_at_unix_ms IS NULL;",
+            id,
+            "DELETE FROM channel_tags WHERE channel_id = @Id;",
+            "DELETE FROM credential_channels WHERE channel_id = @Id;"
+        );
+
+    /// <summary>
+    /// 将标签标记为已删除，并移除其频道分配和凭据中的显式授权；已保存消息的标签快照不受影响。
+    /// </summary>
+    /// <param name="id">待删除标签标识。</param>
+    /// <returns>存在未删除标签时返回 true，否则返回 false。</returns>
+    public bool DeleteTag(string id) =>
+        SoftDelete(
+            "UPDATE tags SET deleted_at_unix_ms = @Now, updated_at_unix_ms = @Now WHERE id = @Id AND deleted_at_unix_ms IS NULL;",
+            id,
+            "DELETE FROM channel_tags WHERE tag_id = @Id;",
+            "DELETE FROM credential_tags WHERE tag_id = @Id;"
+        );
+
+    /// <summary>
+    /// 在单个事务中标记目录项删除，并清理引用它的分配关系。
+    /// </summary>
+    /// <param name="markSql">标记删除时间的更新语句。</param>
+    /// <param name="id">目录项标识。</param>
+    /// <param name="cleanupSql">标记成功后执行的关系清理语句。</param>
+    /// <returns>本次标记成功时返回 true。</returns>
+    private bool SoftDelete(string markSql, string id, params string[] cleanupSql)
+    {
+        using var connection = OpenConnection();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        bool marked =
+            connection.Execute(
+                markSql,
+                new { Id = id, Now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds() },
+                transaction
+            ) > 0;
+        if (marked)
+        {
+            foreach (string sql in cleanupSql)
+            {
+                connection.Execute(sql, new { Id = id }, transaction);
+            }
+        }
+
+        transaction.Commit();
+        return marked;
     }
 
     /// <summary>
@@ -767,7 +850,10 @@ public sealed class StationStore
         foreach (string tagId in tagIds)
         {
             connection.Execute(
-                "INSERT INTO channel_tags (channel_id, tag_id) VALUES (@ChannelId, @TagId);",
+                """
+                INSERT INTO channel_tags (channel_id, tag_id)
+                SELECT @ChannelId, id FROM tags WHERE id = @TagId AND deleted_at_unix_ms IS NULL;
+                """,
                 new { ChannelId = channelId, TagId = tagId },
                 transaction
             );
@@ -775,7 +861,7 @@ public sealed class StationStore
     }
 
     /// <summary>
-    /// 从现有频道目录读取频道标识及当前标签分配。
+    /// 从现有频道目录读取未删除频道及其有效标签分配。
     /// </summary>
     /// <returns>频道标识映射到可写入该频道的标签集合。</returns>
     public IReadOnlyDictionary<string, IReadOnlyCollection<string>> GetChannelTags()
@@ -783,14 +869,13 @@ public sealed class StationStore
         using var connection = OpenConnection();
         var result = new Dictionary<string, IReadOnlyCollection<string>>(StringComparer.Ordinal);
         foreach (
-            string channelId in connection.Query<string>("SELECT id FROM channels ORDER BY id;")
+            string channelId in connection.Query<string>(
+                "SELECT id FROM channels WHERE deleted_at_unix_ms IS NULL ORDER BY id;"
+            )
         )
         {
             result[channelId] = connection
-                .Query<string>(
-                    "SELECT tag_id FROM channel_tags WHERE channel_id = @ChannelId ORDER BY tag_id;",
-                    new { ChannelId = channelId }
-                )
+                .Query<string>(ActiveChannelTagsSql, new { ChannelId = channelId })
                 .ToArray();
         }
 
@@ -811,7 +896,7 @@ public sealed class StationStore
     {
         if (
             connection.ExecuteScalar<long>(
-                "SELECT COUNT(*) FROM channels WHERE id = @Id;",
+                "SELECT COUNT(*) FROM channels WHERE id = @Id AND deleted_at_unix_ms IS NULL;",
                 new { Id = channelId },
                 transaction
             ) == 0
@@ -835,7 +920,7 @@ public sealed class StationStore
     {
         if (
             connection.ExecuteScalar<long>(
-                "SELECT COUNT(*) FROM tags WHERE id = @Id;",
+                "SELECT COUNT(*) FROM tags WHERE id = @Id AND deleted_at_unix_ms IS NULL;",
                 new { Id = tagId },
                 transaction
             ) == 0

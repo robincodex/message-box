@@ -103,12 +103,18 @@ admin.MapPut("/channels/{id}/tags", (string id, SetChannelTagsRequest request) =
         stationStore.SetChannelTags(id, request.TagIds);
         return stationStore.GetChannelPolicy(id)!;
     }));
+admin.MapDelete("/channels/{id}", (string id) =>
+    stationStore.DeleteChannel(id) ? Results.NoContent() : Results.NotFound()
+);
 admin.MapGet("/tags", () => Results.Ok(stationStore.GetTags()));
 admin.MapPut("/tags/{id}", (string id, SaveDirectoryEntryRequest request) => RunAdmin(() =>
     {
         stationStore.SaveTag(id, request.Name);
         return stationStore.GetTags().Single(tag => tag.Id == id);
     }));
+admin.MapDelete("/tags/{id}", (string id) =>
+    stationStore.DeleteTag(id) ? Results.NoContent() : Results.NotFound()
+);
 admin.MapGet("/credentials", () => Results.Ok(stationStore.GetCredentials()));
 admin.MapPost("/credentials", (SaveCredentialRequest request) =>
     RunAdmin(() =>
