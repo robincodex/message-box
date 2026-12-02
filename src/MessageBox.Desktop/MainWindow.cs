@@ -103,6 +103,20 @@ internal sealed class MainWindow : Window
     private readonly ObservableValue<bool> _subscriptionSelected = new(false);
 
     /// <summary>
+    /// 更新是否选中订阅，并在通知按钮显隐变化后重绘整个窗口（含布局完成后的下一轮）。
+    /// 仅依赖局部重绘时，按钮新出现的区域可能直到鼠标悬停才被绘制完整。
+    /// </summary>
+    /// <param name="selected">是否选中了订阅或其频道。</param>
+    private void SetSubscriptionSelected(bool selected)
+    {
+        if (_subscriptionSelected.Value == selected)
+            return;
+        _subscriptionSelected.Value = selected;
+        InvalidateVisual();
+        SynchronizationContext.Current?.Post(_ => InvalidateVisual(), null);
+    }
+
+    /// <summary>
     /// 获取当前导航项。
     /// </summary>
     private NavigationEntry _selected = new("overview", L.T("总览", "Overview"), null, null);
@@ -253,7 +267,7 @@ internal sealed class MainWindow : Window
                     return;
                 _selected = entry;
                 _heading.Value = entry.Label.Trim();
-                _subscriptionSelected.Value = entry.SubscriptionId is not null;
+                SetSubscriptionSelected(entry.SubscriptionId is not null);
                 BuildFilters(true);
                 LoadMessages();
             });
@@ -482,7 +496,7 @@ internal sealed class MainWindow : Window
         }
         _selected = _entries[index];
         _heading.Value = _selected.Label.Trim();
-        _subscriptionSelected.Value = true;
+        SetSubscriptionSelected(true);
         BuildFilters(true);
         LoadMessages();
         int message = Array.FindIndex(_visible, item => item.Message.Id == messageId);
@@ -651,7 +665,7 @@ internal sealed class MainWindow : Window
                 );
                 _selected = entries[_navigation.SelectedIndex];
                 _heading.Value = _selected.Label.Trim();
-                _subscriptionSelected.Value = _selected.SubscriptionId is not null;
+                SetSubscriptionSelected(_selected.SubscriptionId is not null);
                 _entries = entries;
             }
             finally
