@@ -5,11 +5,27 @@
 
 ## 发布
 
+GitHub Release 提供 Windows 自包含单文件 `MessageBox.Server-<版本>-win-x64.zip`，
+Docker 镜像发布在 `ghcr.io/robincodex/message-box-server`。也可以自行构建：
+
 ```bash
 dotnet publish src/MessageBox.Server/MessageBox.Server.csproj -c Release -o /opt/messagebox
 ```
 
 运行环境需要安装 ASP.NET Core 10 运行时；也可以加 `-r linux-x64 --self-contained` 发布独立程序。
+
+### Docker
+
+镜像支持 linux/amd64 与 linux/arm64，监听 8080 端口，数据库保存在卷 `/data`：
+
+```bash
+docker run -d --name messagebox -p 127.0.0.1:5000:8080 \
+  -v messagebox-data:/data \
+  -e MESSAGEBOX_ADMIN_TOKEN=… -e MESSAGEBOX_API_TOKEN=… \
+  ghcr.io/robincodex/message-box-server:latest
+```
+
+在仓库根目录本地构建：`docker build -f src/MessageBox.Server/Dockerfile -t message-box-server .`
 
 ## 配置
 

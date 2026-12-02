@@ -1,0 +1,60 @@
+name: 消息站 Docker 镜像
+
+on:
+  push:
+    branches: [master]
+    paths: [src/MessageBox.Server/MessageBox.Server.csproj]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-server
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        uses: ./.github/actions/project-version
+        with:
+          project: src/MessageBox.Server/MessageBox.Server.csproj
+          tag-prefix: server
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: 检查镜像版本
+        id: check
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/message-box-server"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          if docker buildx imagetools inspect "$image:$VERSION" > /dev/null 2>&1; then
+            echo "$image:$VERSION 已存在，跳过"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 构建并推送
+        if: steps.check.outputs.exists == 'false'
+        env:
+          IMAGE: ${{ steps.check.outputs.image }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker buildx build . \
+            -f src/MessageBox.Server/Dockerfile \
+            --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE:$VERSION" \
+            -t "$IMAGE:latest" \
+            --push

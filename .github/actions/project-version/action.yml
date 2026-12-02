@@ -1,0 +1,39 @@
+name: 读取项目版本
+description: 从 csproj 读取 Version，并检查对应的 GitHub Release 是否已存在
+inputs:
+  project:
+    description: csproj 路径
+    required: true
+  tag-prefix:
+    description: Release 标签前缀，例如 server
+    required: true
+outputs:
+  version:
+    description: csproj 中的版本号
+    value: ${{ steps.read.outputs.version }}
+  tag:
+    description: Release 标签，形如 <前缀>-v<版本号>
+    value: ${{ steps.read.outputs.tag }}
+  released:
+    description: 该标签的 Release 已存在时为 true
+    value: ${{ steps.read.outputs.released }}
+runs:
+  using: composite
+  steps:
+    - id: read
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PROJECT: ${{ inputs.project }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}
+      run: |
+        $version = ([xml](Get-Content -LiteralPath $env:PROJECT -Raw)).Project.PropertyGroup.Version |
+          Where-Object { $_ } | Select-Object -First 1
+        if (-not $version) { throw "$env:PROJECT 中没有 <Version>" }
+        $version = $version.Trim()
+        $tag = "$env:TAG_PREFIX-v$version"
+        gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+        $released = if ($LASTEXITCODE -eq 0) { 'true' } else { 'false' }
+        "version=$version", "tag=$tag", "released=$released" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+        Write-Output "$env:PROJECT 版本 $version，Release $tag 已存在：$released"
+        exit 0

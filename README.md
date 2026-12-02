@@ -94,6 +94,20 @@ Markdown 不启用原始 HTML，只加载 http/https 远程图片（单张不超
 
 接口细节见 [docs/protocol.md](docs/protocol.md)，部署见 [docs/deployment.md](docs/deployment.md)。
 
+## 版本发布
+
+修改 `MessageBox.Server`、`MessageBox.Desktop`、`MessageBox.Previewer` 的 csproj 中的 `<Version>`
+并推送到 master，GitHub Actions 会自动发布：
+
+| 工作流 | 产物 |
+| --- | --- |
+| `release-server.yml` | Release `server-v<版本>`：Windows 自包含单文件消息站 |
+| `docker-server.yml` | 镜像 `ghcr.io/robincodex/message-box-server:<版本>` 与 `latest`（amd64/arm64） |
+| `release-desktop.yml` | Release `desktop-v<版本>`：Native AOT 桌面客户端 |
+| `release-previewer.yml` | Release `previewer-v<版本>`：Native AOT 预览器 |
+
+对应版本的 Release 或镜像已存在时跳过；也可以在 Actions 页面手动运行。
+
 ## Windows Native AOT 发布
 
 需要 Visual Studio C++ 桌面开发工具与 Windows SDK。在仓库根目录执行：

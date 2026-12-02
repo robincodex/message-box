@@ -48,6 +48,9 @@ Dapper 的裁剪警告是已知的（实际使用 Dapper.AOT 拦截器）；新�
 - 桌面端只支持 Windows；Win32 调用使用 `LibraryImport`，保持 AOT 兼容，JSON 使用源生成上下文。
 - MewUI 使用 fluent C# 标记，不使用 XAML；`OnBuild` 中的代码可能被重复执行。
 - 服务端行为变更要同步更新 `docs/protocol.md`；消息格式变更同步更新 `docs/message-format.md`。
+- 发版：修改 Server、Desktop、Previewer 的 csproj 中的 `<Version>` 并推送到 master，
+  `.github/workflows` 会创建 `server-v*`、`desktop-v*`、`previewer-v*` Release 并上传 Windows 产物；
+  Server 同时推送 Docker 镜像到 GHCR。版本已有 Release 时跳过。
 - Taskfile 中的 Windows 路径加双引号。
 
 ## 安全
