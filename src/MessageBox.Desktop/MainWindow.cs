@@ -41,6 +41,16 @@ internal sealed class MainWindow : Window
     private ListBox _messages = null!;
 
     /// <summary>
+    /// 获取“回到最新消息”按钮的显示状态；按钮叠放在消息列表右下角，仅在未贴底时显示。
+    /// </summary>
+    private readonly ObservableValue<bool> _showJumpToLatest = new(false);
+
+    /// <summary>
+    /// 获取定期检查消息列表是否贴底的定时器；MewUI 列表不提供滚动事件。
+    /// </summary>
+    private readonly DispatcherTimer _scrollWatcher = new(TimeSpan.FromMilliseconds(200));
+
+    /// <summary>
     /// 获取左侧订阅和频道导航。
     /// </summary>
     private ListBox _navigation = null!;
@@ -219,6 +229,8 @@ internal sealed class MainWindow : Window
                 Timeout.Infinite,
                 executeOnlyOnce: false
             );
+            _scrollWatcher.Tick += () => _showJumpToLatest.Value = !IsScrolledToBottom();
+            _scrollWatcher.Start();
             _state.Start();
         });
         this.OnClosing(args =>
@@ -241,6 +253,7 @@ internal sealed class MainWindow : Window
             _state.Changed -= Refresh;
             _state.Notified -= OnNotified;
             _activationWait?.Unregister(null);
+            _scrollWatcher.Dispose();
             _tray?.Dispose();
             _images.Dispose();
         });
@@ -253,7 +266,7 @@ internal sealed class MainWindow : Window
     /// </summary>
     protected override void OnBuild()
     {
-        _messages = new ListBox();
+        _messages = new ListBox { HorizontalScroll = ScrollMode.Disabled };
         _navigation = new ListBox();
         _filters = new WrapPanel();
         _navigation
@@ -425,7 +438,26 @@ internal sealed class MainWindow : Window
                         .Columns("240,*")
                         .Children(
                             sidebar,
-                            new DockPanel().Column(1).Children(header, footer, _messages)
+                            new DockPanel()
+                                .Column(1)
+                                .Children(
+                                    header,
+                                    footer,
+                                    new Grid().Children(
+                                        _messages,
+                                        new Button()
+                                            .Content("↓")
+                                            .Width(40)
+                                            .Height(40)
+                                            .CornerRadius(20)
+                                            .FontSize(18)
+                                            .Right()
+                                            .Bottom()
+                                            .Margin(new Thickness(0, 0, 24, 16))
+                                            .BindIsVisible(_showJumpToLatest)
+                                            .OnClick(JumpToLatest)
+                                    )
+                                )
                         )
                 )
             );
@@ -865,6 +897,29 @@ internal sealed class MainWindow : Window
         if (!_messages.TryGetItemBounds(_visibleCount - 1, out Rect last))
             return false;
         return last.Y < _messages.Bounds.Bottom;
+    }
+
+    /// <summary>
+    /// 判断消息列表是否已滚动到底部：列表为空，或最后一条消息的底边已进入视口。
+    /// </summary>
+    /// <returns>是否无需显示“回到最新消息”按钮。</returns>
+    private bool IsScrolledToBottom()
+    {
+        if (_visibleCount == 0)
+            return true;
+        if (!_messages.TryGetItemBounds(_visibleCount - 1, out Rect last))
+            return false;
+        return last.Bottom <= _messages.Bounds.Bottom + 1;
+    }
+
+    /// <summary>
+    /// 滚动到最新消息并隐藏回到底部按钮。
+    /// </summary>
+    private void JumpToLatest()
+    {
+        if (_visibleCount > 0)
+            _messages.ScrollIntoView(_visibleCount - 1);
+        _showJumpToLatest.Value = false;
     }
 
     /// <summary>
