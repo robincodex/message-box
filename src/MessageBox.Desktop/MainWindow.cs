@@ -361,7 +361,7 @@ internal sealed class MainWindow : Window
             .DockTop()
             .Child(
                 new Grid()
-                    .Columns("auto,*,auto,auto")
+                    .Columns("auto,*,auto")
                     .Spacing(12)
                     .Padding(new Thickness(16, 0, 0, 0))
                     .Children(
@@ -376,13 +376,20 @@ internal sealed class MainWindow : Window
                             .Column(1)
                             .CenterVertical()
                             .IsHitTestVisible(false),
-                        new Button()
-                            .Content(L.T("🔔 通知", "🔔 Notifications"))
-                            .BindIsVisible(_subscriptionSelected)
+                        // 通知按钮会随导航显隐，放在同一个 StackPanel 中以便宽度随之重算。
+                        new StackPanel()
+                            .Horizontal()
+                            .StretchVertical()
                             .Column(2)
-                            .CenterVertical()
-                            .OnClick(EditNotifications),
-                        WindowChrome.CaptionButtons(this, resizable: true).Column(3)
+                            .Children(
+                                new Button()
+                                    .Content(L.T("🔔 通知", "🔔 Notifications"))
+                                    .BindIsVisible(_subscriptionSelected)
+                                    .Margin(new Thickness(0, 0, 12, 0))
+                                    .CenterVertical()
+                                    .OnClick(EditNotifications),
+                                WindowChrome.CaptionButtons(this, resizable: true)
+                            )
                     )
             );
         var footer = new Border()
