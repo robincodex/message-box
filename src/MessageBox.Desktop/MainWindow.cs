@@ -38,7 +38,7 @@ internal sealed class MainWindow : Window
     /// <summary>
     /// 获取右侧消息列表，模板仅创建可见项。
     /// </summary>
-    private ListBox _messages = null!;
+    private MessageListBox _messages = null!;
 
     /// <summary>
     /// 获取“回到最新消息”按钮的显示状态；按钮叠放在消息列表右下角，仅在未贴底时显示。
@@ -46,7 +46,32 @@ internal sealed class MainWindow : Window
     private readonly ObservableValue<bool> _showJumpToLatest = new(false);
 
     /// <summary>
-    /// 获取定期检查消息列表是否贴底的定时器；MewUI 列表不提供滚动事件。
+    /// 获取新消息到达时是否继续贴底；用户向上滚动即取消，重新滚到底部或点击回到最新消息后恢复。
+    /// </summary>
+    private bool _followLatest = true;
+
+    /// <summary>
+    /// 获取上一次滚动通知时的垂直偏移，用于判断用户是否向上翻阅。
+    /// </summary>
+    private double _lastScrollOffset;
+
+    /// <summary>
+    /// 获取是否检测到尚未确认的向上滚动；需等布局完成后再判断是否已离开底部。
+    /// </summary>
+    private bool _pendingScrollUp;
+
+    /// <summary>
+    /// 获取是否正在刷新消息列表；期间的滚动变化由程序引起，不视为用户操作。
+    /// </summary>
+    private bool _loadingMessages;
+
+    /// <summary>
+    /// 获取追加消息前视口顶部消息的索引与位置；不跟随最新消息时用于在随后的布局后复位视口。
+    /// </summary>
+    private (int Index, double Y)? _scrollAnchor;
+
+    /// <summary>
+    /// 获取定期检查消息列表是否贴底的定时器；滚动事件触发时布局尚未更新，贴底状态需在布局后判断。
     /// </summary>
     private readonly DispatcherTimer _scrollWatcher = new(TimeSpan.FromMilliseconds(200));
 
@@ -240,7 +265,7 @@ internal sealed class MainWindow : Window
                 Timeout.Infinite,
                 executeOnlyOnce: false
             );
-            _scrollWatcher.Tick += () => _showJumpToLatest.Value = !IsScrolledToBottom();
+            _scrollWatcher.Tick += WatchScroll;
             _scrollWatcher.Start();
             _state.Start();
         });
@@ -277,7 +302,7 @@ internal sealed class MainWindow : Window
     /// </summary>
     protected override void OnBuild()
     {
-        _messages = new ListBox { HorizontalScroll = ScrollMode.Disabled };
+        _messages = new MessageListBox { HorizontalScroll = ScrollMode.Disabled };
         _navigation = new ListBox();
         _filters = new WrapPanel();
         _navigation
@@ -295,6 +320,7 @@ internal sealed class MainWindow : Window
                 BuildFilters(true);
                 LoadMessages();
             });
+        _messages.ScrollChanged += OnMessagesScrolled;
         _messages
             .VariableHeightPresenter()
             .ItemPadding(new Thickness(0))
@@ -546,6 +572,7 @@ internal sealed class MainWindow : Window
         if (message < 0)
             return;
         _messages.ScrollIntoView(message);
+        _followLatest = message == _visibleCount - 1;
         _highlighting = true;
         try
         {
@@ -718,7 +745,10 @@ internal sealed class MainWindow : Window
             BuildFilters(false);
         }
         if (directoryChanged || messagesChanged)
-            LoadMessages(IsAtLatest());
+        {
+            ResolvePendingScrollUp();
+            LoadMessages(_followLatest);
+        }
         else
             UpdateStatus();
     }
@@ -879,16 +909,62 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 判断消息列表是否停留在最新消息处：列表为空，或最后一条消息至少部分可见。
+    /// 定期同步贴底状态：滚到底部时恢复跟随，并据此显示或隐藏回到最新消息按钮。
     /// </summary>
-    /// <returns>新消息到达时是否应继续贴底。</returns>
-    private bool IsAtLatest()
+    private void WatchScroll()
     {
-        if (_visibleCount == 0)
-            return true;
-        if (!_messages.TryGetItemBounds(_visibleCount - 1, out Rect last))
-            return false;
-        return last.Y < _messages.Bounds.Bottom;
+        RestoreScrollAnchor();
+        ResolvePendingScrollUp();
+        bool atBottom = IsScrolledToBottom();
+        if (atBottom)
+            _followLatest = true;
+        _showJumpToLatest.Value = !atBottom;
+    }
+
+    /// <summary>
+    /// 消息列表滚动后，若垂直偏移减小（滚轮、拖动滚动条或键盘向上翻阅）则记下待确认的向上滚动；刷新列表引起的偏移变化不计入。
+    /// </summary>
+    private void OnMessagesScrolled()
+    {
+        RestoreScrollAnchor();
+        double offset = _messages.VerticalOffset;
+        if (!_loadingMessages && offset < _lastScrollOffset - 0.5)
+            _pendingScrollUp = true;
+        _lastScrollOffset = offset;
+    }
+
+    /// <summary>
+    /// 确认待处理的向上滚动：布局完成后若已离开底部则取消跟随最新消息；虚拟列表重估高度导致的偏移减小仍贴底，不会取消跟随。
+    /// </summary>
+    private void ResolvePendingScrollUp()
+    {
+        if (!_pendingScrollUp)
+            return;
+        _pendingScrollUp = false;
+        if (!IsScrolledToBottom())
+            _followLatest = false;
+    }
+
+    /// <summary>
+    /// 追加消息后的首次布局中，虚拟列表可能重新估算偏移导致视口跳动；按追加前记录的顶部消息位置把视口复位，随后清除锚点。
+    /// </summary>
+    private void RestoreScrollAnchor()
+    {
+        if (_loadingMessages || _scrollAnchor is not var (index, y))
+            return;
+        _scrollAnchor = null;
+        bool got = _messages.TryGetItemBounds(index, out Rect bounds);
+        if (!got || Math.Abs(bounds.Y - y) < 0.5)
+            return;
+        _loadingMessages = true;
+        try
+        {
+            _messages.ScrollBy(bounds.Y - y);
+        }
+        finally
+        {
+            _loadingMessages = false;
+        }
     }
 
     /// <summary>
@@ -911,6 +987,8 @@ internal sealed class MainWindow : Window
     {
         if (_visibleCount > 0)
             _messages.ScrollIntoView(_visibleCount - 1);
+        _followLatest = true;
+        _pendingScrollUp = false;
         _showJumpToLatest.Value = false;
     }
 
@@ -938,22 +1016,42 @@ internal sealed class MainWindow : Window
             )
             .Reverse()
             .ToArray();
-        if (!TryApplyIncremental(visible))
+        _loadingMessages = true;
+        try
         {
-            string? anchor = scrollToLatest ? null : FirstVisibleKey();
-            _messageItems = new ObservableCollection<CachedMessage>(visible);
-            _messages.Items(_messageItems, item => item.Message.Content, MessageKey);
-            // 重新绑定会丢弃行高缓存，不跟随最新消息时按原先顶部可见的消息重新定位。
-            if (anchor is not null && visible.Length > 0)
+            int top = scrollToLatest ? -1 : FirstVisibleIndex();
+            _scrollAnchor =
+                top >= 0 && _messages.TryGetItemBounds(top, out Rect topBounds)
+                    ? (top, topBounds.Y)
+                    : null;
+            if (!TryApplyIncremental(visible))
             {
-                int index = Array.FindIndex(visible, item => MessageKey(item) == anchor);
-                _messages.ScrollIntoView(index < 0 ? visible.Length - 1 : index);
+                _scrollAnchor = null;
+                string? anchor = top < 0 ? null : MessageKey(_messageItems[top]);
+                _messageItems = new ObservableCollection<CachedMessage>(visible);
+                _messages.Items(_messageItems, item => item.Message.Content, MessageKey);
+                // 重新绑定会丢弃行高缓存，不跟随最新消息时按原先顶部可见的消息重新定位。
+                if (anchor is not null && visible.Length > 0)
+                {
+                    int index = Array.FindIndex(visible, item => MessageKey(item) == anchor);
+                    _messages.ScrollIntoView(index < 0 ? visible.Length - 1 : index);
+                }
+            }
+            _visible = visible;
+            _visibleCount = visible.Length;
+            if (scrollToLatest)
+            {
+                _followLatest = true;
+                _pendingScrollUp = false;
+                if (visible.Length > 0)
+                    _messages.ScrollIntoView(visible.Length - 1);
             }
         }
-        _visible = visible;
-        _visibleCount = visible.Length;
-        if (scrollToLatest && visible.Length > 0)
-            _messages.ScrollIntoView(visible.Length - 1);
+        finally
+        {
+            _loadingMessages = false;
+            _lastScrollOffset = _messages.VerticalOffset;
+        }
         UpdateStatus();
     }
 
@@ -979,18 +1077,18 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 查找当前视口顶部第一条可见消息的键。
+    /// 查找当前视口顶部第一条可见消息的索引。
     /// </summary>
-    /// <returns>消息键；列表为空或尚未布局时为 null。</returns>
-    private string? FirstVisibleKey()
+    /// <returns>消息索引；列表为空或尚未布局时为 -1。</returns>
+    private int FirstVisibleIndex()
     {
         double top = _messages.Bounds.Y;
         for (int i = 0; i < _messageItems.Count; i++)
         {
             if (_messages.TryGetItemBounds(i, out Rect bounds) && bounds.Bottom > top)
-                return MessageKey(_messageItems[i]);
+                return i;
         }
-        return null;
+        return -1;
     }
 
     /// <summary>
