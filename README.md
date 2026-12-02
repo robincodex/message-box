@@ -87,7 +87,7 @@ Invoke-RestMethod http://localhost:5278/v1/messages -Method Post `
 本地数据保存在 `%LOCALAPPDATA%\MessageBox\client.db`。
 订阅令牌使用 Windows DPAPI 绑定当前用户加密；消息正文不加密。
 本地缓存按接收时间默认保留 90 天，启动时及修改设置后清理；与消息站的保留期相互独立。
-Markdown 不启用原始 HTML，只加载 http/https 远程图片（单张不超过 10 MiB）。
+Markdown 不启用原始 HTML，只加载 http/https 远程图片（单张不超过 10 MiB），APNG 动画会自动播放。
 开机启动写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，以 `--background` 参数启动。
 
 接口细节见 [docs/protocol.md](docs/protocol.md)，部署见 [docs/deployment.md](docs/deployment.md)。

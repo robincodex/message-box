@@ -127,7 +127,7 @@ public sealed class PublisherClientTests
         var samples = MessageSamples.Create(DateTimeOffset.UnixEpoch.AddYears(55));
 
         Assert.Equal(
-            ["markdown", "markdown", "card", "card", "card", "card"],
+            ["markdown", "markdown", "markdown", "card", "card", "card", "card"],
             samples.Select(sample => sample.ContentType)
         );
         foreach (var sample in samples)

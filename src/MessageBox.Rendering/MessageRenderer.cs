@@ -50,15 +50,18 @@ public sealed class MessageRenderer(RemoteImageLoader images)
     /// </summary>
     /// <param name="markdown">Markdown 源文本。</param>
     /// <returns>Markdown 视图。</returns>
-    public MarkdownPresenter CreateMarkdown(string markdown) =>
-        new MarkdownPresenter()
+    public MarkdownPresenter CreateMarkdown(string markdown)
+    {
+        var presenter = new MarkdownPresenter();
+        return presenter
             .Options(SafeMarkdownOptions)
-            .ImageResolver(Images)
+            .ImageResolver(Images.CreateMarkdownResolver(presenter))
             .IsSelectionEnabled(true)
             .OnLinkRequested(args =>
                 LinkLauncher.TryOpen(args.ResolvedUri?.AbsoluteUri ?? args.Url)
             )
             .Markdown(markdown);
+    }
 
     /// <summary>
     /// 渲染卡片消息，多张卡片纵向排列。
@@ -417,8 +420,8 @@ public sealed class MessageRenderer(RemoteImageLoader images)
     /// <param name="maxWidth">按比例模式的最大宽度；为空表示固定尺寸。</param>
     private async void LoadInto(Border box, CardImage image, Stretch stretch, double? maxWidth)
     {
-        var source = await Images.LoadAsync(image.Source);
-        if (source is null)
+        var loaded = await Images.LoadAsync(image.Source);
+        if (loaded is null)
         {
             if (box.Width >= 40)
             {
@@ -438,12 +441,12 @@ public sealed class MessageRenderer(RemoteImageLoader images)
 
         if (maxWidth is double limit)
         {
-            double width = Math.Min(limit, source.PixelWidth);
+            double width = Math.Min(limit, loaded.PixelWidth);
             box.Width = width;
-            box.Height = Math.Min(600, width * source.PixelHeight / source.PixelWidth);
+            box.Height = Math.Min(600, width * loaded.PixelHeight / loaded.PixelWidth);
         }
 
-        box.Child(new Image().Source(source).StretchMode(stretch));
+        box.Child(new Image().Source(loaded.Source).StretchMode(stretch));
     }
 
     /// <summary>

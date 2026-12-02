@@ -95,6 +95,10 @@ dotnet publish src\MessageBox.Desktop\MessageBox.Desktop.csproj -c Release -r wi
 - **菜单**：`MenuItem` 无勾选状态，用文本前缀 `"✓  "` 表示；`SplitButton` 下拉固定在下方，空间不足自动翻转。
 - **托盘与通知**：MewUI 无托盘 API，用 `Shell_NotifyIcon` + 隐藏消息窗口（`TrayIcon`），通知用 NIF_INFO 气泡。
 - **全球化**：启用 InvariantGlobalization，界面语言用 P/Invoke 判断，文本用 `L.T(zh, en)`。
+- **图片与动画**：内置解码只有 PNG/JPEG/BMP/ICO，输出未预乘 BGRA。APNG 由 Core 的 `ApngParser`/`ApngCompositor`
+  拆帧合成，`ApngImageSource`（内含 `WriteableBitmap`，弱引用订阅者）配合共享计时器 `ApngPlayer` 播放；
+  `Image` 会订阅 `INotifyImageChanged`，Markdown 内联图片不会，需由每个视图独立的解析器订阅 `InvalidateVisual`。
+  Computer Use 截不到预览器窗口时，用 file-based 脚本 `#:project` 引用 Rendering 并反射调用 `Advance` 验证。
 
 ## 服务端与管理页要点
 

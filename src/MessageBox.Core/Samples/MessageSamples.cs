@@ -21,6 +21,12 @@ public static class MessageSamples
     public const string SampleImage = "https://cdn.dragonsong.studio/bg.png";
 
     /// <summary>
+    /// 示例中使用的 APNG 动画地址。
+    /// </summary>
+    public const string SampleAnimation =
+        "https://upload.wikimedia.org/wikipedia/commons/1/14/Animated_PNG_example_bouncing_beach_ball.png";
+
+    /// <summary>
     /// 生成全部示例；倒计时等时间相关内容以指定时间为基准。
     /// </summary>
     /// <param name="now">基准时间。</param>
@@ -71,6 +77,17 @@ public static class MessageSamples
                 ![封面]({SampleImage})
 
                 <b>原始 HTML 不会被执行</b>
+                """
+            ),
+            new(
+                "动画图片（APNG）",
+                MessageContentTypes.Markdown,
+                $"""
+                ### APNG 动画
+
+                APNG 会自动播放；窗口最小化或图片不在界面上时暂停。
+
+                ![弹跳的球]({SampleAnimation})
                 """
             ),
             new(
@@ -133,7 +150,8 @@ public static class MessageSamples
                           { "type": "image", "src": "{{SampleImage}}", "alt": "图三" }
                         ]
                       },
-                      { "type": "container", "elements": [ { "type": "image", "src": "{{SampleImage}}", "alt": "大图" } ] }
+                      { "type": "container", "elements": [ { "type": "image", "src": "{{SampleImage}}", "alt": "大图" } ] },
+                      { "type": "container", "elements": [ { "type": "image", "src": "{{SampleAnimation}}", "alt": "APNG 动画" } ] }
                     ]
                   }
                 ]
