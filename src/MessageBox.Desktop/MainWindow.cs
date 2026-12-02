@@ -91,9 +91,19 @@ internal sealed class MainWindow : Window
     private ObservableCollection<CachedMessage> _messageItems = [];
 
     /// <summary>
-    /// 批量全选或反选期间为 true，用于抑制单个筛选开关的刷新回调。
+    /// 切换单个频道或标签筛选的命令。
     /// </summary>
-    private bool _bulkFiltering;
+    private static readonly Command ToggleFilterCommand = new("messagebox.filter.toggle", "");
+
+    /// <summary>
+    /// 启用一组全部筛选项的命令。
+    /// </summary>
+    private static readonly Command SelectAllFiltersCommand = new("messagebox.filter.all", "");
+
+    /// <summary>
+    /// 反转一组筛选项启用状态的命令。
+    /// </summary>
+    private static readonly Command InvertFiltersCommand = new("messagebox.filter.invert", "");
 
     /// <summary>
     /// 获取标题栏显示的当前导航名称。
@@ -204,6 +214,7 @@ internal sealed class MainWindow : Window
     public MainWindow(DesktopState state, bool startHidden, EventWaitHandle activation)
     {
         _state = state;
+        RegisterFilterCommands();
         _startHidden = startHidden;
         _activation = activation;
         _renderer = new MessageRenderer(_images);
@@ -713,14 +724,12 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 根据当前目录生成频道与标签开关：总览和整个订阅可按频道筛选，标签筛选命中任一启用标签的整条消息。
+    /// 根据当前目录生成「频道筛选」「标签筛选」下拉按钮：总览和整个订阅可按频道筛选，标签筛选命中任一启用标签的整条消息。
     /// </summary>
     /// <param name="reset">是否因用户切换导航而重新启用全部频道和标签。</param>
     private void BuildFilters(bool reset)
     {
         _filters.Clear();
-        List<(CheckBox Box, string Key)> channelBoxes = [];
-        List<(CheckBox Box, string Key)> tagBoxes = [];
         if (reset)
         {
             _enabledTags.Clear();
@@ -752,137 +761,120 @@ internal sealed class MainWindow : Window
                 .DistinctBy(channel => channel.Key)
                 .ToArray();
         }
-        if (channels.Length > 1)
-            _filters.Add(
-                FilterGroupActions(L.T("频道", "Channels"), channelBoxes, _enabledChannels)
-            );
-        foreach ((string key, string name) in channels)
-        {
+        foreach ((string key, _) in channels)
             if (!_knownChannels.Contains(key))
                 _enabledChannels.Add(key);
-            CheckBox box = FilterCheckBox(name, _enabledChannels.Contains(key))
-                .OnCheckedChanged(value =>
-                {
-                    if (_bulkFiltering)
-                        return;
-                    if (value)
-                        _enabledChannels.Add(key);
-                    else
-                        _enabledChannels.Remove(key);
-                    LoadMessages();
-                });
-            channelBoxes.Add((box, key));
-            _filters.Add(box);
-        }
         _knownChannels.Clear();
         _knownChannels.UnionWith(channels.Select(channel => channel.Key));
         _enabledChannels.IntersectWith(_knownChannels);
-        var tags = subscriptions
-            .SelectMany(item => item.Info.Tags.Select(tag => (tag.Id, tag.Name)))
-            .Append((Id: MessageLimits.UncategorizedTagId, Name: L.T("未分类", "Uncategorized")))
-            .DistinctBy(tag => tag.Id)
+        if (channels.Length > 1)
+            _filters.Add(
+                FilterButton(
+                    L.T("频道筛选", "Channels"),
+                    new FilterGroup(_enabledChannels),
+                    channels
+                )
+            );
+        (string Key, string Name)[] tags = subscriptions
+            .SelectMany(item => item.Info.Tags.Select(tag => (Key: tag.Id, tag.Name)))
+            .Append((Key: MessageLimits.UncategorizedTagId, Name: L.T("未分类", "Uncategorized")))
+            .DistinctBy(tag => tag.Key)
             .ToArray();
-        _filters.Add(FilterGroupActions(L.T("标签", "Tags"), tagBoxes, _enabledTags));
-        foreach ((string id, string name) in tags)
-        {
-            if (!_knownTags.Contains(id))
-                _enabledTags.Add(id);
-            CheckBox box = FilterCheckBox(name, _enabledTags.Contains(id))
-                .OnCheckedChanged(value =>
-                {
-                    if (_bulkFiltering)
-                        return;
-                    if (value)
-                        _enabledTags.Add(id);
-                    else
-                        _enabledTags.Remove(id);
-                    LoadMessages();
-                });
-            tagBoxes.Add((box, id));
-            _filters.Add(box);
-        }
+        foreach ((string key, _) in tags)
+            if (!_knownTags.Contains(key))
+                _enabledTags.Add(key);
         _knownTags.Clear();
-        _knownTags.UnionWith(tags.Select(tag => tag.Id));
+        _knownTags.UnionWith(tags.Select(tag => tag.Key));
         _enabledTags.IntersectWith(_knownTags);
+        _filters.Add(FilterButton(L.T("标签筛选", "Tags"), new FilterGroup(_enabledTags), tags));
     }
 
     /// <summary>
-    /// 创建筛选栏中的单个开关。
+    /// 创建一组筛选的下拉按钮：菜单列出每一项并以 ✓ 标记启用，分隔线下方为「全选」「反选」。
     /// </summary>
-    /// <param name="label">显示文本。</param>
-    /// <param name="isChecked">初始是否启用。</param>
-    /// <returns>筛选复选框。</returns>
-    private static CheckBox FilterCheckBox(string label, bool isChecked) =>
-        new CheckBox().Content(label).IsChecked(isChecked).Margin(0, 0, 12, 4);
-
-    /// <summary>
-    /// 创建一组筛选开关前的分组标题与「全选」「反选」按钮。
-    /// </summary>
-    /// <param name="label">分组名称。</param>
-    /// <param name="boxes">该组复选框及其键，按钮点击时已填充完毕。</param>
-    /// <param name="enabled">该组启用键集合。</param>
-    /// <returns>分组操作区。</returns>
-    private StackPanel FilterGroupActions(
+    /// <param name="label">按钮文字。</param>
+    /// <param name="group">该组启用状态与菜单项。</param>
+    /// <param name="entries">该组可筛选的键与显示名称。</param>
+    /// <returns>点击任意部分都会展开菜单的分割按钮。</returns>
+    private SplitButton FilterButton(
         string label,
-        List<(CheckBox Box, string Key)> boxes,
-        HashSet<string> enabled
-    ) =>
-        new StackPanel()
-            .Horizontal()
-            .Spacing(4)
-            .Margin(0, 0, 8, 4)
-            .Children(
-                MessageRenderer.MutedText(label).CenterVertical(),
-                FilterActionButton(L.T("全选", "All"), () =>
-                    ApplyBulkFilter(boxes, enabled, _ => true)
-                ),
-                FilterActionButton(L.T("反选", "Invert"), () =>
-                    ApplyBulkFilter(boxes, enabled, key => !enabled.Contains(key))
-                )
-            );
-
-    /// <summary>
-    /// 创建筛选分组中的紧凑按钮。
-    /// </summary>
-    /// <param name="text">按钮文本。</param>
-    /// <param name="onClick">点击操作。</param>
-    /// <returns>按钮。</returns>
-    private static Button FilterActionButton(string text, Action onClick) =>
-        new Button()
-            .Content(text)
-            .Padding(new Thickness(8, 1, 8, 1))
-            .CenterVertical()
-            .OnClick(onClick);
-
-    /// <summary>
-    /// 批量设置一组筛选开关，期间抑制单个开关回调，最后只刷新一次消息列表。
-    /// </summary>
-    /// <param name="boxes">该组复选框及其键。</param>
-    /// <param name="enabled">该组启用键集合。</param>
-    /// <param name="select">根据当前状态计算每个键的新状态。</param>
-    private void ApplyBulkFilter(
-        List<(CheckBox Box, string Key)> boxes,
-        HashSet<string> enabled,
-        Func<string, bool> select
+        FilterGroup group,
+        (string Key, string Name)[] entries
     )
     {
-        bool[] next = boxes.Select(item => select(item.Key)).ToArray();
-        _bulkFiltering = true;
-        try
+        var menu = new Menu();
+        foreach ((string key, string name) in entries)
         {
-            for (int i = 0; i < boxes.Count; i++)
+            var item = new MenuItem(
+                FilterItemText(name, group.Enabled.Contains(key)),
+                ToggleFilterCommand,
+                new FilterTarget(group, key)
+            );
+            group.Items.Add((item, key, name));
+            menu.Add(item);
+        }
+        menu.Separator()
+            .Item(L.T("全选", "Select all"), SelectAllFiltersCommand, new FilterTarget(group, null))
+            .Item(L.T("反选", "Invert"), InvertFiltersCommand, new FilterTarget(group, null));
+        var button = new SplitButton().Content(label).DropDownMenu(menu).Margin(0, 0, 8, 0);
+        return button.OnClick(() => button.IsDropDownOpen = true);
+    }
+
+    /// <summary>
+    /// 生成筛选菜单项文本，启用项前加 ✓，未启用项以等宽空白对齐。
+    /// </summary>
+    /// <param name="name">显示名称。</param>
+    /// <param name="enabled">是否启用。</param>
+    /// <returns>菜单项文本。</returns>
+    private static string FilterItemText(string name, bool enabled) =>
+        (enabled ? "✓  " : "     ") + name;
+
+    /// <summary>
+    /// 注册筛选菜单使用的切换、全选、反选命令；菜单项通过 <see cref="FilterTarget"/> 指明分组和键。
+    /// </summary>
+    private void RegisterFilterCommands()
+    {
+        Commands.Register<FilterTarget>(
+            ToggleFilterCommand,
+            target =>
             {
-                if (next[i])
-                    enabled.Add(boxes[i].Key);
-                else
-                    enabled.Remove(boxes[i].Key);
-                boxes[i].Box.IsChecked = next[i];
-            }
-        }
-        finally
-        {
-            _bulkFiltering = false;
-        }
+                string key = target.Key!;
+                if (!target.Group.Enabled.Remove(key))
+                    target.Group.Enabled.Add(key);
+                ApplyFilterChange(target.Group);
+            },
+            _ => true
+        );
+        Commands.Register<FilterTarget>(
+            SelectAllFiltersCommand,
+            target =>
+            {
+                target.Group.Enabled.UnionWith(target.Group.Items.Select(item => item.Key));
+                ApplyFilterChange(target.Group);
+            },
+            _ => true
+        );
+        Commands.Register<FilterTarget>(
+            InvertFiltersCommand,
+            target =>
+            {
+                foreach ((_, string key, _) in target.Group.Items)
+                    if (!target.Group.Enabled.Remove(key))
+                        target.Group.Enabled.Add(key);
+                ApplyFilterChange(target.Group);
+            },
+            _ => true
+        );
+    }
+
+    /// <summary>
+    /// 刷新一组菜单项的勾选标记，并按新的筛选条件重新加载消息列表。
+    /// </summary>
+    /// <param name="group">发生变化的筛选分组。</param>
+    private void ApplyFilterChange(FilterGroup group)
+    {
+        foreach ((MenuItem item, string key, string name) in group.Items)
+            item.Text = FilterItemText(name, group.Enabled.Contains(key));
         LoadMessages();
     }
 
@@ -1170,3 +1162,22 @@ internal sealed record NavigationEntry(
     string? SubscriptionId,
     string? ChannelId
 );
+
+/// <summary>
+/// 一组筛选（频道或标签）的启用集合与对应菜单项。
+/// </summary>
+/// <param name="Enabled">该组启用键集合，与窗口状态共享。</param>
+internal sealed record FilterGroup(HashSet<string> Enabled)
+{
+    /// <summary>
+    /// 获取菜单项及其键和显示名称，用于刷新勾选标记和批量操作。
+    /// </summary>
+    public List<(MenuItem Item, string Key, string Name)> Items { get; } = [];
+}
+
+/// <summary>
+/// 筛选菜单命令的参数。
+/// </summary>
+/// <param name="Group">所属分组。</param>
+/// <param name="Key">切换的键；全选与反选时为空。</param>
+internal sealed record FilterTarget(FilterGroup Group, string? Key);
