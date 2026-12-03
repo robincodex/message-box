@@ -2,6 +2,7 @@ using MessageBox.Core.Client;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Samples;
 using MessageBox.Core.Storage;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.DevTools;
 
@@ -168,7 +169,13 @@ internal static class DevCommands
             eventArgs.Cancel = true;
             cancellation.Cancel();
         };
-        using var client = new PublisherClient(StationUrl, PublisherToken);
+        using var client = new MessageBoxClient(
+            new MessageBoxClientOptions
+            {
+                StationAddress = new Uri(StationUrl),
+                ApiToken = PublisherToken,
+            }
+        );
         int failures = 0;
         string? firstMessageId = null;
         MessageEnvelope? lastMessage = null;
@@ -184,9 +191,13 @@ internal static class DevCommands
                     try
                     {
                         PublishMessageResult result = await client.PublishAsync(
-                            request,
-                            Guid.NewGuid().ToString("N"),
-                            cancellation.Token
+                            request.ChannelId,
+                            MessageContent.Create(
+                                request.ContentType,
+                                request.Content,
+                                request.Tags
+                            ),
+                            cancellationToken: cancellation.Token
                         );
                         firstMessageId ??= result.Message.Id;
                         lastMessage = result.Message;
@@ -195,7 +206,11 @@ internal static class DevCommands
                         );
                     }
                     catch (Exception exception)
-                        when (exception is PublishException or HttpRequestException)
+                        when (exception
+                                is MessageBoxApiException
+                                    or HttpRequestException
+                                    or TimeoutException
+                        )
                     {
                         failures++;
                         Console.Error.WriteLine(
@@ -216,19 +231,21 @@ internal static class DevCommands
                 {
                     MessageEnvelope updated = await client.UpdateAsync(
                         lastMessage.Id,
-                        new UpdateMessageRequest
-                        {
-                            ContentType = MessageContentTypes.Markdown,
-                            Content = "task send 更新演示：此消息已成功更新。",
-                            Tags = lastMessage.Tags,
-                            ExpectedRevision = lastMessage.Revision,
-                        },
+                        MessageContent.Markdown(
+                            "task send 更新演示：此消息已成功更新。",
+                            [.. lastMessage.Tags]
+                        ),
+                        lastMessage.Revision,
                         cancellation.Token
                     );
                     Console.WriteLine($"更新演示：{updated.Id} → 修订 {updated.Revision}");
                 }
                 catch (Exception exception)
-                    when (exception is PublishException or HttpRequestException)
+                    when (exception
+                            is MessageBoxApiException
+                                or HttpRequestException
+                                or TimeoutException
+                    )
                 {
                     failures++;
                     Console.Error.WriteLine($"更新演示失败：{exception.Message}");
@@ -243,7 +260,11 @@ internal static class DevCommands
                     Console.WriteLine($"删除演示：{firstMessageId}");
                 }
                 catch (Exception exception)
-                    when (exception is PublishException or HttpRequestException)
+                    when (exception
+                            is MessageBoxApiException
+                                or HttpRequestException
+                                or TimeoutException
+                    )
                 {
                     failures++;
                     Console.Error.WriteLine($"删除演示失败：{exception.Message}");
@@ -270,8 +291,8 @@ internal static class DevCommands
         return new PublishMessageRequest
         {
             ChannelId = channel,
-            ContentType = sample.ContentType,
-            Content = sample.Content,
+            ContentType = sample.Content.ContentType,
+            Content = sample.Content.Content,
             Tags = tags,
         };
     }

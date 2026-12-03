@@ -4,6 +4,7 @@ using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
 using MessageBox.Core.Validation;
 using MessageBox.Server;
+using RobinCode.MessageBox.Client;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 1024 * 1024);
@@ -283,7 +284,7 @@ app.MapPost("/v1/messages", (HttpContext context, PublishMessageRequest request)
             return Results.NotFound(new { error = "channel_not_found" });
         }
 
-        MessageValidator.ValidateAuthorization(validated, credential.Scope, channelPolicy);
+        PublishAuthorization.Validate(validated, credential.Scope, channelPolicy);
         string? idempotencyKey = context.Request.Headers["Idempotency-Key"].FirstOrDefault();
         return Results.Ok(messageStore.Publish(validated, credential.Id, idempotencyKey));
     }
@@ -320,11 +321,7 @@ app.MapPut("/v1/messages/{id}", (HttpContext context, string id, UpdateMessageRe
         ChannelPublishPolicy? channelPolicy = stationStore.GetChannelPolicy(current.ChannelId);
         if (channelPolicy is null)
             return Results.NotFound(new { error = "channel_not_found" });
-        MessageValidator.ValidateAuthorization(
-            authorizationRequest,
-            credential.Scope,
-            channelPolicy
-        );
+        PublishAuthorization.Validate(authorizationRequest, credential.Scope, channelPolicy);
         MessageEnvelope? updated = messageStore.UpdateMessage(id, credential.Id, validated);
         return updated is null
             ? Results.NotFound(new { error = "message_not_found" })

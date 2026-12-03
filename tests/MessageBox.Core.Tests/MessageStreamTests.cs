@@ -7,6 +7,7 @@ using MessageBox.Server;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Core.Tests;
 

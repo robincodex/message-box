@@ -1,7 +1,8 @@
 using System.Text;
-using MessageBox.Core.Cards;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Validation;
+using RobinCode.MessageBox.Client;
+using RobinCode.MessageBox.Client.Cards;
 
 namespace MessageBox.Core.Client;
 

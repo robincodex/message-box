@@ -5,9 +5,12 @@
     <Project Path="src/MessageBox.Previewer/MessageBox.Previewer.csproj" />
     <Project Path="src/MessageBox.Rendering/MessageBox.Rendering.csproj" />
     <Project Path="src/MessageBox.Server/MessageBox.Server.csproj" />
+    <Project Path="src/RobinCode.MessageBox.Client/RobinCode.MessageBox.Client.csproj" />
+    <Project Path="src/RobinCode.MessageBox.Client.Extensions.DependencyInjection/RobinCode.MessageBox.Client.Extensions.DependencyInjection.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MessageBox.Core.Tests/MessageBox.Core.Tests.csproj" />
+    <Project Path="tests/RobinCode.MessageBox.Client.Tests/RobinCode.MessageBox.Client.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/MessageBox.DevTools/MessageBox.DevTools.csproj" />

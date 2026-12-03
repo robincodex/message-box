@@ -1,4 +1,4 @@
-namespace MessageBox.Core.Cards;
+namespace RobinCode.MessageBox.Client.Cards;
 
 /// <summary>
 /// 表示一条卡片消息，由一到多张卡片按顺序组成。

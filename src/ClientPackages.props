@@ -1,0 +1,40 @@
+<Project>
+  <!-- 两个客户端 NuGet 包共用的版本号与打包元数据；修改 Version 并推送到 master 即发布 -->
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsPackable>true</IsPackable>
+    <Authors>robincodex</Authors>
+    <Company>robincodex</Company>
+    <Copyright>Copyright © robincodex</Copyright>
+    <PackageProjectUrl>https://github.com/robincodex/message-box</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/robincodex/message-box</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>messagebox;notification;markdown;card;http-client</PackageTags>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None
+      Include="$(MSBuildThisFileDirectory)package-icon.png"
+      Pack="true"
+      PackagePath="icon.png"
+      Visible="false"
+    />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

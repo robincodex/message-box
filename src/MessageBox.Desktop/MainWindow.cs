@@ -7,6 +7,7 @@ using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
 using MessageBox.Core.Validation;
 using MessageBox.Rendering;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Desktop;
 

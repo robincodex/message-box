@@ -1,6 +1,6 @@
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
-using MessageBox.Core.Cards;
+using RobinCode.MessageBox.Client.Cards;
 
 namespace MessageBox.Rendering;
 

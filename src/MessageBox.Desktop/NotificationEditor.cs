@@ -3,6 +3,7 @@ using Aprillz.MewUI.Controls;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Validation;
 using MessageBox.Rendering;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Desktop;
 

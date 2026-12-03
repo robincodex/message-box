@@ -42,9 +42,16 @@ tasks:
       - dotnet build MessageBox.slnx -c Release
 
   test:
-    desc: 运行核心测试
+    desc: 运行核心与客户端库测试
     cmds:
       - dotnet test "tests\MessageBox.Core.Tests\MessageBox.Core.Tests.csproj" -c Release
+      - dotnet test "tests\RobinCode.MessageBox.Client.Tests\RobinCode.MessageBox.Client.Tests.csproj" -c Release
+
+  pack:
+    desc: 打包客户端库 NuGet 包到 artifacts\nuget
+    cmds:
+      - dotnet pack "src\RobinCode.MessageBox.Client\RobinCode.MessageBox.Client.csproj" -c Release -o "artifacts\nuget"
+      - dotnet pack "src\RobinCode.MessageBox.Client.Extensions.DependencyInjection\RobinCode.MessageBox.Client.Extensions.DependencyInjection.csproj" -c Release -o "artifacts\nuget"
 
   format:
     desc: 使用 CSharpier 格式化

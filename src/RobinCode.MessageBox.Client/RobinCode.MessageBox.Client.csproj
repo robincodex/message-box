@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\ClientPackages.props" />
+
+  <PropertyGroup>
+    <PackageId>RobinCode.MessageBox.Client</PackageId>
+    <RootNamespace>RobinCode.MessageBox.Client</RootNamespace>
+    <Description>消息盒子（Message Box）消息站的发送客户端：发布、更新、删除消息，内置重试，并提供 Markdown 与卡片消息构建器。零依赖，兼容 Native AOT。</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RobinCode.MessageBox.Client.Tests" />
+  </ItemGroup>
+</Project>

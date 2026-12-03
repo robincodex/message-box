@@ -6,6 +6,7 @@ using Dapper;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Validation;
 using Microsoft.Data.Sqlite;
+using RobinCode.MessageBox.Client;
 
 [assembly: DapperAot]
 
@@ -840,7 +841,10 @@ public sealed class MessageStore
     {
         if (
             idempotencyKey is not null
-            && (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > 128)
+            && (
+                string.IsNullOrWhiteSpace(idempotencyKey)
+                || idempotencyKey.Length > MessageLimits.MaximumIdempotencyKeyLength
+            )
         )
         {
             throw new MessageValidationException(

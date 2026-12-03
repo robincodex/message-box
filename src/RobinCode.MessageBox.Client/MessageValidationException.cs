@@ -1,4 +1,4 @@
-namespace MessageBox.Core.Validation;
+namespace RobinCode.MessageBox.Client;
 
 /// <summary>
 /// 表示请求违反消息协议约束。

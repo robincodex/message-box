@@ -4,6 +4,7 @@ using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
 using MessageBox.Core.Validation;
 using Microsoft.Data.Sqlite;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Core.Tests;
 

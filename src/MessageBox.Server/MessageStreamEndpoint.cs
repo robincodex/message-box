@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Server;
 

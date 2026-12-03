@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using MessageBox.Core.Cards;
+using RobinCode.MessageBox.Client.Cards;
 
 namespace MessageBox.Rendering;
 

@@ -1,6 +1,6 @@
-using MessageBox.Core.Cards;
+using RobinCode.MessageBox.Client.Cards;
 
-namespace MessageBox.Core.Tests;
+namespace RobinCode.MessageBox.Client.Tests;
 
 /// <summary>
 /// 验证卡片 JSON 的解析结果与约束。

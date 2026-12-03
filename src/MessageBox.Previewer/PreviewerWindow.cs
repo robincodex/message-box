@@ -2,12 +2,13 @@ using System.Runtime.Versioning;
 using System.Text;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
-using MessageBox.Core.Cards;
 using MessageBox.Core.Client;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Samples;
 using MessageBox.Core.Validation;
 using MessageBox.Rendering;
+using RobinCode.MessageBox.Client;
+using RobinCode.MessageBox.Client.Cards;
 
 namespace MessageBox.Previewer;
 
@@ -146,8 +147,8 @@ internal sealed class PreviewerWindow : Window
         _renderer = new MessageRenderer(_images);
         if (_samples.Count > 0)
         {
-            _source.Value = _samples[0].Content;
-            _formatIndex.Value = Array.IndexOf(Formats, _samples[0].ContentType);
+            _source.Value = _samples[0].Content.Content;
+            _formatIndex.Value = Array.IndexOf(Formats, _samples[0].Content.ContentType);
         }
 
         _debounce.Tick += () =>
@@ -324,8 +325,8 @@ internal sealed class PreviewerWindow : Window
         MessageSample? sample = _samples.FirstOrDefault(item => item.Name == name);
         if (sample is null)
             return;
-        _formatIndex.Value = Array.IndexOf(Formats, sample.ContentType);
-        _source.Value = sample.Content;
+        _formatIndex.Value = Array.IndexOf(Formats, sample.Content.ContentType);
+        _source.Value = sample.Content.Content;
         ScheduleRender();
     }
 
@@ -375,14 +376,7 @@ internal sealed class PreviewerWindow : Window
     {
         try
         {
-            MessageValidator.Validate(
-                new PublishMessageRequest
-                {
-                    ChannelId = "preview",
-                    ContentType = contentType,
-                    Content = content,
-                }
-            );
+            MessageContent.Create(contentType, content, []);
             return null;
         }
         catch (MessageValidationException exception)
@@ -392,6 +386,41 @@ internal sealed class PreviewerWindow : Window
     }
 
     /// <summary>
+    /// 按消息站规则校验编辑器中的格式、正文和逗号分隔的标签。
+    /// </summary>
+    /// <returns>已校验的消息内容。</returns>
+    /// <exception cref="MessageValidationException">内容不合法时抛出。</exception>
+    private MessageContent CreateContent() =>
+        MessageContent.Create(
+            CurrentFormat,
+            _source.Value ?? "",
+            _tags.Value.Split(
+                ',',
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
+            )
+        );
+
+    /// <summary>
+    /// 使用界面中的地址和发送凭据创建一次性的消息站客户端。
+    /// </summary>
+    /// <returns>消息站客户端。</returns>
+    /// <exception cref="ArgumentException">地址或凭据不合法时抛出。</exception>
+    private MessageBoxClient CreateClient() =>
+        new(
+            new MessageBoxClientOptions
+            {
+                StationAddress = Uri.TryCreate(
+                    _address.Value.Trim(),
+                    UriKind.Absolute,
+                    out Uri? address
+                )
+                    ? address
+                    : null,
+                ApiToken = _token.Value,
+            }
+        );
+
+    /// <summary>
     /// 先在本地校验，再用发送凭据把当前正文发布到消息站。
     /// </summary>
     private async void Send()
@@ -399,25 +428,14 @@ internal sealed class PreviewerWindow : Window
         _sending.Value = true;
         try
         {
-            var request = MessageValidator.Validate(
-                new PublishMessageRequest
-                {
-                    ChannelId = _channel.Value.Trim(),
-                    ContentType = CurrentFormat,
-                    Content = _source.Value ?? "",
-                    Tags = _tags
-                        .Value.Split(
-                            ',',
-                            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
-                        )
-                        .ToArray(),
-                }
-            );
-            using var client = new PublisherClient(_address.Value, _token.Value);
+            string channelId = _channel.Value.Trim();
+            MessageValidator.ValidateIdentifier(channelId, "channelId");
+            MessageContent content = CreateContent();
+            using MessageBoxClient client = CreateClient();
             PublishMessageResult result = await client.PublishAsync(
-                request,
-                Guid.NewGuid().ToString("N"),
-                _closing.Token
+                channelId,
+                content,
+                cancellationToken: _closing.Token
             );
             _lastMessageId = result.Message.Id;
             _lastMessageRevision = result.Message.Revision;
@@ -430,7 +448,7 @@ internal sealed class PreviewerWindow : Window
         {
             _sendStatus.Value = $"本地校验失败：{exception.Code}：{exception.Message}";
         }
-        catch (PublishException exception)
+        catch (MessageBoxApiException exception)
         {
             _sendStatus.Value =
                 $"发送失败（{exception.StatusCode}）：{exception.Code}：{exception.Message}";
@@ -439,6 +457,7 @@ internal sealed class PreviewerWindow : Window
             when (exception
                     is ArgumentException
                         or HttpRequestException
+                        or TimeoutException
                         or OperationCanceledException
             )
         {
@@ -460,30 +479,12 @@ internal sealed class PreviewerWindow : Window
         _sending.Value = true;
         try
         {
-            PublishMessageRequest validated = MessageValidator.Validate(
-                new PublishMessageRequest
-                {
-                    ChannelId = _channel.Value.Trim(),
-                    ContentType = CurrentFormat,
-                    Content = _source.Value ?? "",
-                    Tags = _tags
-                        .Value.Split(
-                            ',',
-                            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
-                        )
-                        .ToArray(),
-                }
-            );
-            using var client = new PublisherClient(_address.Value, _token.Value);
+            MessageContent content = CreateContent();
+            using MessageBoxClient client = CreateClient();
             MessageEnvelope updated = await client.UpdateAsync(
                 _lastMessageId,
-                new UpdateMessageRequest
-                {
-                    ContentType = validated.ContentType,
-                    Content = validated.Content,
-                    Tags = validated.Tags,
-                    ExpectedRevision = _lastMessageRevision,
-                },
+                content,
+                _lastMessageRevision,
                 _closing.Token
             );
             _lastMessageRevision = updated.Revision;
@@ -494,7 +495,7 @@ internal sealed class PreviewerWindow : Window
         {
             _sendStatus.Value = $"本地校验失败：{exception.Code}：{exception.Message}";
         }
-        catch (PublishException exception)
+        catch (MessageBoxApiException exception)
         {
             _sendStatus.Value =
                 $"更新失败（{exception.StatusCode}）：{exception.Code}：{exception.Message}";
@@ -503,6 +504,7 @@ internal sealed class PreviewerWindow : Window
             when (exception
                     is ArgumentException
                         or HttpRequestException
+                        or TimeoutException
                         or OperationCanceledException
             )
         {
@@ -524,14 +526,14 @@ internal sealed class PreviewerWindow : Window
         _sending.Value = true;
         try
         {
-            using var client = new PublisherClient(_address.Value, _token.Value);
+            using MessageBoxClient client = CreateClient();
             await client.DeleteAsync(_lastMessageId, _closing.Token);
             _hasRecentMessage.Value = false;
             _sendStatus.Value = $"已删除：消息 {_lastMessageId}";
             _lastMessageId = null;
         }
         catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
-        catch (PublishException exception)
+        catch (MessageBoxApiException exception)
         {
             _sendStatus.Value =
                 $"删除失败（{exception.StatusCode}）：{exception.Code}：{exception.Message}";
@@ -540,6 +542,7 @@ internal sealed class PreviewerWindow : Window
             when (exception
                     is ArgumentException
                         or HttpRequestException
+                        or TimeoutException
                         or OperationCanceledException
             )
         {

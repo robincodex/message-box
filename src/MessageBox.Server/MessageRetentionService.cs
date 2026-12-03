@@ -1,5 +1,6 @@
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Server;
 

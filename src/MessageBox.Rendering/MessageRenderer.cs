@@ -1,9 +1,10 @@
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Markdown;
-using MessageBox.Core.Cards;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
+using RobinCode.MessageBox.Client;
+using RobinCode.MessageBox.Client.Cards;
 
 namespace MessageBox.Rendering;
 

@@ -1,6 +1,7 @@
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
 using MessageBox.Core.Validation;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Core.Tests;
 

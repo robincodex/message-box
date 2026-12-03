@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using MessageBox.Core.Validation;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Core.Storage;
 

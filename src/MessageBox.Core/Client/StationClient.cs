@@ -4,6 +4,7 @@ using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using MessageBox.Core.Protocol;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Core.Client;
 

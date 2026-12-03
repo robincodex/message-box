@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace MessageBox.Core.Cards;
+namespace RobinCode.MessageBox.Client.Cards;
 
 /// <summary>
 /// 解析并校验 KOOK 风格的卡片消息 JSON，不依赖反射以兼容 Native AOT。

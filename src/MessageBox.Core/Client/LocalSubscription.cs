@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MessageBox.Core.Protocol;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Core.Client;
 

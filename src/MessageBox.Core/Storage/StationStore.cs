@@ -4,6 +4,7 @@ using Dapper;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Validation;
 using Microsoft.Data.Sqlite;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Core.Storage;
 

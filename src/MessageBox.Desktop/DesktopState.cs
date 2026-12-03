@@ -8,6 +8,7 @@ using MessageBox.Core.Client;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
 using Microsoft.Data.Sqlite;
+using RobinCode.MessageBox.Client;
 
 namespace MessageBox.Desktop;
 
@@ -339,7 +340,7 @@ internal sealed class DesktopState : IAsyncDisposable
             when (exception
                     is HttpRequestException
                         or InvalidDataException
-                        or MessageBox.Core.Validation.MessageValidationException
+                        or MessageValidationException
             ) { }
     }
 
