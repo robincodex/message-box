@@ -144,6 +144,14 @@ internal sealed class MainWindow : Window
     private static readonly Command InvertFiltersCommand = new("messagebox.filter.invert", "");
 
     /// <summary>
+    /// 从侧栏右键菜单删除订阅的命令，参数为本地订阅标识。
+    /// </summary>
+    private static readonly Command DeleteSubscriptionCommand = new(
+        "messagebox.subscription.delete",
+        ""
+    );
+
+    /// <summary>
     /// 获取标题栏显示的当前导航名称。
     /// </summary>
     private readonly ObservableValue<string> _heading = new(L.T("总览", "Overview"));
@@ -248,6 +256,11 @@ internal sealed class MainWindow : Window
     {
         _state = state;
         RegisterFilterCommands();
+        Commands.Register<string>(
+            DeleteSubscriptionCommand,
+            id => _ = ConfirmDeleteSubscriptionAsync(id),
+            _ => true
+        );
         _startHidden = startHidden;
         _activation = activation;
         _images = new RemoteImageLoader(state.Store);
@@ -327,6 +340,7 @@ internal sealed class MainWindow : Window
             .ItemPadding(new Thickness(10, 0, 10, 0))
             .BorderThickness(0)
             .WithTheme((theme, list) => list.Background(SidebarColor(theme)))
+            .OnMouseDown(ShowNavigationMenu)
             .OnSelectionChanged(item =>
             {
                 if (_refreshing || item is not NavigationEntry entry)
@@ -707,6 +721,96 @@ internal sealed class MainWindow : Window
                             .NoHorizontalScroll()
                             .AutoVerticalScroll()
                             .Content(editor.View)
+                    )
+            )
+        );
+        await dialog.ShowDialogAsync(this);
+    }
+
+    /// <summary>
+    /// 右键侧栏订阅行时弹出删除菜单。ListBox 自行处理列表项上的按下事件，
+    /// 行模板上的 ContextMenu 收不到右键，因此在列表上按命中的行显示菜单，并阻止右键改变选择。
+    /// </summary>
+    /// <param name="e">鼠标按下事件。</param>
+    private void ShowNavigationMenu(MouseEventArgs e)
+    {
+        if (
+            e.Button != MouseButton.Right
+            || !_navigation.TryGetItemIndexAt(e, out int index)
+            || index >= _entries.Count
+        )
+            return;
+        e.Handled = true;
+        NavigationEntry entry = _entries[index];
+        if (entry.StationId is null || entry.SubscriptionId is null)
+            return;
+        new ContextMenu(
+            new Menu().Item(
+                L.T("删除订阅", "Delete subscription"),
+                DeleteSubscriptionCommand,
+                entry.SubscriptionId
+            )
+        ).Show(_navigation, e.GetPosition(this));
+    }
+
+    /// <summary>
+    /// 确认后删除订阅：停止同步并清理仅属于该订阅的本地消息，不影响消息站上的数据。
+    /// </summary>
+    /// <param name="id">本地订阅标识。</param>
+    /// <returns>对话框关闭且删除结束时完成的任务。</returns>
+    private async Task ConfirmDeleteSubscriptionAsync(string id)
+    {
+        LocalSubscription? subscription = _state
+            .Store.GetSubscriptions()
+            .SingleOrDefault(item => item.Id == id);
+        if (subscription is null)
+            return;
+        var status = new ObservableValue<string>("");
+        var dialog = new Window().Fixed(420, 200 + WindowChrome.DialogTitleBarHeight);
+        var delete = new Button().Content(L.T("删除", "Delete"));
+        delete.OnClick(async () =>
+        {
+            delete.IsEnabled = false;
+            try
+            {
+                await _state.RemoveAsync(id);
+                dialog.Close();
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException exception)
+            {
+                status.Value = exception.Message;
+                delete.IsEnabled = true;
+            }
+        });
+        dialog.Content(
+            WindowChrome.Dialog(
+                dialog,
+                L.T("删除订阅", "Delete subscription"),
+                new DockPanel()
+                    .Margin(24)
+                    .Children(
+                        new StackPanel()
+                            .Horizontal()
+                            .Spacing(8)
+                            .Right()
+                            .DockBottom()
+                            .Children(
+                                new Button().Content(L.T("取消", "Cancel")).OnClick(dialog.Close),
+                                delete
+                            ),
+                        new TextBlock()
+                            .BindText(status)
+                            .ThemedFontSize(ThemeFontSize.Small)
+                            .TextWrapping(TextWrapping.Wrap)
+                            .DockBottom(),
+                        new TextBlock()
+                            .Text(
+                                L.T(
+                                    $"确定删除订阅「{subscription.Name}」吗？将停止同步并删除本地保存的该订阅消息，消息站上的数据不受影响。",
+                                    $"Delete subscription \"{subscription.Name}\"? Syncing stops and its locally saved messages are removed. Data on the station is not affected."
+                                )
+                            )
+                            .TextWrapping(TextWrapping.Wrap)
                     )
             )
         );

@@ -458,6 +458,74 @@ public sealed class ClientStore : IImageCache
     }
 
     /// <summary>
+    /// 删除订阅及其本地消息；仍被同站其他订阅引用的消息保留，仅被本订阅引用的消息与图片随之清理，
+    /// 该站不再有订阅时同时删除站点 logo。
+    /// </summary>
+    /// <param name="id">本地订阅标识。</param>
+    /// <returns>订阅存在并已删除时返回 true。</returns>
+    public bool DeleteSubscription(string id)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        string? stationId = connection.QuerySingleOrDefault<string>(
+            "SELECT station_id FROM client_subscriptions WHERE id = @Id;",
+            new { Id = id },
+            transaction
+        );
+        if (stationId is null)
+            return false;
+        var parameters = new { Id = id, StationId = stationId };
+        connection.Execute(
+            "DELETE FROM client_message_subscriptions WHERE subscription_id = @Id;",
+            parameters,
+            transaction
+        );
+        // 先删图片再删消息：此时仍能区分“失去归属的消息”与“保留的消息”的引用。
+        connection.Execute(
+            """
+            DELETE FROM client_image_blobs WHERE sha1 IN (
+                SELECT i.sha1 FROM client_message_images i JOIN client_messages m
+                    ON m.station_id = i.station_id AND m.id = i.message_id
+                WHERE m.station_id = @StationId AND NOT EXISTS (
+                    SELECT 1 FROM client_message_subscriptions s
+                    WHERE s.station_id = m.station_id AND s.message_id = m.id))
+              AND NOT EXISTS (
+                SELECT 1 FROM client_message_images o JOIN client_messages k
+                    ON k.station_id = o.station_id AND k.id = o.message_id
+                WHERE o.sha1 = client_image_blobs.sha1 AND EXISTS (
+                    SELECT 1 FROM client_message_subscriptions s
+                    WHERE s.station_id = k.station_id AND s.message_id = k.id));
+            """,
+            parameters,
+            transaction
+        );
+        connection.Execute(
+            """
+            DELETE FROM client_messages WHERE station_id = @StationId AND NOT EXISTS (
+                SELECT 1 FROM client_message_subscriptions s
+                WHERE s.station_id = client_messages.station_id AND s.message_id = client_messages.id);
+            """,
+            parameters,
+            transaction
+        );
+        connection.Execute(
+            "DELETE FROM client_subscriptions WHERE id = @Id;",
+            parameters,
+            transaction
+        );
+        connection.Execute(
+            """
+            DELETE FROM client_station_logos WHERE station_id = @StationId
+              AND NOT EXISTS (SELECT 1 FROM client_subscriptions WHERE station_id = @StationId);
+            """,
+            parameters,
+            transaction
+        );
+        transaction.Commit();
+        return true;
+    }
+
+    /// <summary>
     /// 按订阅和频道查询本地消息；总览天然按站点和消息去重。
     /// </summary>
     /// <param name="subscriptionId">为空时查询全部订阅。</param>

@@ -24,9 +24,12 @@ internal sealed class DesktopState : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
 
     /// <summary>
-    /// 获取已经启动的订阅任务，避免重复连接。
+    /// 获取已经启动的订阅任务及其取消源，避免重复连接，删除订阅时单独停止。
     /// </summary>
-    private readonly Dictionary<string, Task> _workers = [];
+    private readonly Dictionary<
+        string,
+        (Task Task, CancellationTokenSource Cancellation)
+    > _workers = [];
 
     /// <summary>
     /// 获取已通知消息的记录，保证同一条消息被多个订阅收到时只提醒一次。
@@ -129,9 +132,33 @@ internal sealed class DesktopState : IAsyncDisposable
         {
             if (!_workers.ContainsKey(subscription.Id))
             {
-                _workers.Add(subscription.Id, Task.Run(() => SynchronizeAsync(subscription.Id)));
+                var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                string id = subscription.Id;
+                _workers.Add(
+                    id,
+                    (Task.Run(() => SynchronizeAsync(id, cancellation.Token)), cancellation)
+                );
             }
         }
+    }
+
+    /// <summary>
+    /// 停止订阅的同步任务后删除订阅及仅属于它的本地消息。
+    /// </summary>
+    /// <param name="id">本地订阅标识。</param>
+    /// <returns>删除完成时结束的任务。</returns>
+    public async Task RemoveAsync(string id)
+    {
+        if (_workers.Remove(id, out var worker))
+        {
+            await worker.Cancellation.CancelAsync();
+            // 只等待结束，不关心任务结果；WhenAny 不会抛出任务异常，并在 UI 上下文继续。
+            await Task.WhenAny(worker.Task);
+            worker.Cancellation.Dispose();
+        }
+        Store.DeleteSubscription(id);
+        ConnectionStates.Remove(id);
+        Changed?.Invoke(true, true);
     }
 
     /// <summary>
@@ -180,10 +207,10 @@ internal sealed class DesktopState : IAsyncDisposable
     /// 从已提交进度恢复连接；暂时性网络错误重试，认证失败停止同步并保留缓存。
     /// </summary>
     /// <param name="id">本地订阅标识。</param>
-    /// <returns>订阅失效、数据损坏或应用关闭后完成的任务。</returns>
-    private async Task SynchronizeAsync(string id)
+    /// <param name="cancellation">应用关闭或订阅被删除时触发的取消信号。</param>
+    /// <returns>订阅失效、数据损坏、订阅被删除或应用关闭后完成的任务。</returns>
+    private async Task SynchronizeAsync(string id, CancellationToken cancellation)
     {
-        CancellationToken cancellation = _stop.Token;
         try
         {
             while (!cancellation.IsCancellationRequested)
@@ -389,7 +416,10 @@ internal sealed class DesktopState : IAsyncDisposable
         _ui!.Post(
             _ =>
             {
-                if (!_stop.IsCancellationRequested)
+                if (
+                    !_stop.IsCancellationRequested
+                    && _workers.ContainsKey(notification.SubscriptionId)
+                )
                     Notified?.Invoke(notification);
             },
             null
@@ -412,7 +442,8 @@ internal sealed class DesktopState : IAsyncDisposable
         _ui!.Post(
             _ =>
             {
-                if (_stop.IsCancellationRequested)
+                // 订阅已删除时丢弃其同步任务残留的状态更新。
+                if (_stop.IsCancellationRequested || !_workers.ContainsKey(id))
                     return;
                 ConnectionStates[id] = status;
                 Changed?.Invoke(directoryChanged, messagesChanged);
@@ -428,7 +459,9 @@ internal sealed class DesktopState : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync().ConfigureAwait(false);
-        await Task.WhenAll(_workers.Values).ConfigureAwait(false);
+        await Task.WhenAll(_workers.Values.Select(worker => worker.Task)).ConfigureAwait(false);
+        foreach (var worker in _workers.Values)
+            worker.Cancellation.Dispose();
         _stop.Dispose();
     }
 }

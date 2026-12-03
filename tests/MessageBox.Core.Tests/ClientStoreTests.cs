@@ -398,6 +398,42 @@ public sealed class ClientStoreTests
     }
 
     /// <summary>
+    /// 验证删除订阅只清理仅属于它的消息和图片，同站其他订阅的消息与站点 logo 保留，最后一个订阅删除后清理 logo。
+    /// </summary>
+    [Fact]
+    public void DeleteSubscription_KeepsSharedDataUntilLastSubscription()
+    {
+        using var fixture = new StoreFixture();
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        string first = store.AddSubscription(Link, Info("first"), "First", "encrypted");
+        string second = store.AddSubscription(Link, Info("second"), "Second", "encrypted");
+        store.ApplyBatch(first, Batch(2, Message("shared", 1), Message("only", 2)));
+        store.ApplyBatch(second, Batch(1, Message("shared", 1)));
+        string onlyImage = store.Save("https://a.example/only.png", [1], TimeSpan.FromDays(1));
+        string sharedImage = store.Save("https://a.example/shared.png", [2], TimeSpan.FromDays(1));
+        store.AddReference(new ImageOwner("station", "only"), onlyImage);
+        store.AddReference(new ImageOwner("station", "only"), sharedImage);
+        store.AddReference(new ImageOwner("station", "shared"), sharedImage);
+        store.SaveStationLogo("station", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1]);
+
+        Assert.True(store.DeleteSubscription(first));
+
+        Assert.Equal(second, Assert.Single(store.GetSubscriptions()).Id);
+        Assert.Equal("shared", Assert.Single(store.GetMessages()).Message.Id);
+        Assert.Null(store.Find("https://a.example/only.png"));
+        Assert.Equal(sharedImage, store.Find("https://a.example/shared.png")!.Sha1);
+        Assert.NotNull(store.GetStationLogo("station"));
+        Assert.False(store.DeleteSubscription(first));
+
+        Assert.True(store.DeleteSubscription(second));
+
+        Assert.Empty(store.GetSubscriptions());
+        Assert.Empty(store.GetMessages());
+        Assert.Null(store.Find("https://a.example/shared.png"));
+        Assert.Null(store.GetStationLogo("station"));
+    }
+
+    /// <summary>
     /// 验证缓存时长的响应头解析：max-age 扣除 Age，其次 Expires 与 Date 之差，缺省 1 天，上限 7 天，禁止缓存时为空。
     /// </summary>
     [Theory]
