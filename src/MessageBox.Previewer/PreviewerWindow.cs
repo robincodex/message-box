@@ -99,6 +99,21 @@ internal sealed class PreviewerWindow : Window
     private readonly ObservableValue<bool> _sending = new(false);
 
     /// <summary>
+    /// 获取是否存在可供更新或删除的最近发送消息。
+    /// </summary>
+    private readonly ObservableValue<bool> _hasRecentMessage = new(false);
+
+    /// <summary>
+    /// 获取最近一次发送消息的稳定标识。
+    /// </summary>
+    private string? _lastMessageId;
+
+    /// <summary>
+    /// 获取最近一次发送消息的修订号。
+    /// </summary>
+    private long _lastMessageRevision;
+
+    /// <summary>
     /// 获取主题按钮显示的当前主题模式。
     /// </summary>
     private readonly ObservableValue<string> _themeLabel = new("主题：深色");
@@ -254,7 +269,20 @@ internal sealed class PreviewerWindow : Window
                                     .OnClick(Send)
                                     .Column(4)
                             ),
-                        MessageRenderer.MutedText("").BindText(_sendStatus)
+                        MessageRenderer.MutedText("").BindText(_sendStatus),
+                        new StackPanel()
+                            .Horizontal()
+                            .Spacing(8)
+                            .Children(
+                                new Button()
+                                    .Content("更新最近一条")
+                                    .Bind(UIElement.IsEnabledProperty, _hasRecentMessage)
+                                    .OnClick(UpdateLast),
+                                new Button()
+                                    .Content("删除最近一条")
+                                    .Bind(UIElement.IsEnabledProperty, _hasRecentMessage)
+                                    .OnClick(DeleteLast)
+                            )
                     )
             );
         var right = new DockPanel().Children(
@@ -391,6 +419,9 @@ internal sealed class PreviewerWindow : Window
                 Guid.NewGuid().ToString("N"),
                 _closing.Token
             );
+            _lastMessageId = result.Message.Id;
+            _lastMessageRevision = result.Message.Revision;
+            _hasRecentMessage.Value = true;
             _sendStatus.Value =
                 $"已发送：消息 {result.Message.Id}，{result.Message.CreatedAt.ToLocalTime():HH:mm:ss}";
         }
@@ -412,6 +443,107 @@ internal sealed class PreviewerWindow : Window
             )
         {
             _sendStatus.Value = $"发送失败：{exception.Message}";
+        }
+        finally
+        {
+            _sending.Value = false;
+        }
+    }
+
+    /// <summary>
+    /// 使用当前编辑器内容更新最近发送的消息，并以修订号避免覆盖并发修改。
+    /// </summary>
+    private async void UpdateLast()
+    {
+        if (_sending.Value || _lastMessageId is null)
+            return;
+        _sending.Value = true;
+        try
+        {
+            PublishMessageRequest validated = MessageValidator.Validate(
+                new PublishMessageRequest
+                {
+                    ChannelId = _channel.Value.Trim(),
+                    ContentType = CurrentFormat,
+                    Content = _source.Value ?? "",
+                    Tags = _tags
+                        .Value.Split(
+                            ',',
+                            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
+                        )
+                        .ToArray(),
+                }
+            );
+            using var client = new PublisherClient(_address.Value, _token.Value);
+            MessageEnvelope updated = await client.UpdateAsync(
+                _lastMessageId,
+                new UpdateMessageRequest
+                {
+                    ContentType = validated.ContentType,
+                    Content = validated.Content,
+                    Tags = validated.Tags,
+                    ExpectedRevision = _lastMessageRevision,
+                },
+                _closing.Token
+            );
+            _lastMessageRevision = updated.Revision;
+            _sendStatus.Value = $"已更新：消息 {updated.Id}，修订 {updated.Revision}";
+        }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
+        catch (MessageValidationException exception)
+        {
+            _sendStatus.Value = $"本地校验失败：{exception.Code}：{exception.Message}";
+        }
+        catch (PublishException exception)
+        {
+            _sendStatus.Value =
+                $"更新失败（{exception.StatusCode}）：{exception.Code}：{exception.Message}";
+        }
+        catch (Exception exception)
+            when (exception
+                    is ArgumentException
+                        or HttpRequestException
+                        or OperationCanceledException
+            )
+        {
+            _sendStatus.Value = $"更新失败：{exception.Message}";
+        }
+        finally
+        {
+            _sending.Value = false;
+        }
+    }
+
+    /// <summary>
+    /// 删除最近发送的消息，成功后禁用后续更新和删除操作。
+    /// </summary>
+    private async void DeleteLast()
+    {
+        if (_sending.Value || _lastMessageId is null)
+            return;
+        _sending.Value = true;
+        try
+        {
+            using var client = new PublisherClient(_address.Value, _token.Value);
+            await client.DeleteAsync(_lastMessageId, _closing.Token);
+            _hasRecentMessage.Value = false;
+            _sendStatus.Value = $"已删除：消息 {_lastMessageId}";
+            _lastMessageId = null;
+        }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
+        catch (PublishException exception)
+        {
+            _sendStatus.Value =
+                $"删除失败（{exception.StatusCode}）：{exception.Code}：{exception.Message}";
+        }
+        catch (Exception exception)
+            when (exception
+                    is ArgumentException
+                        or HttpRequestException
+                        or OperationCanceledException
+            )
+        {
+            _sendStatus.Value = $"删除失败：{exception.Message}";
         }
         finally
         {

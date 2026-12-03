@@ -119,6 +119,10 @@ public static class AdminPage
             .empty { color: var(--muted); padding: 24px; font-size: 13px; text-align: center;
               border: 1px dashed var(--line-strong); border-radius: 12px; }
             .note { margin-top: 16px; color: var(--muted); font-size: 12px; }
+            #messageFilters { grid-template-columns: 1fr 1fr 1.5fr auto; }
+            #messages pre { max-height: 240px; overflow: auto; }
+            .message-meta { color: var(--muted); margin: 8px 0; font-size: 12px; }
+            .message-page { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 16px; }
             #issuedResult { border: 1px solid rgba(59,130,246,.4); background: rgba(59,130,246,.08); border-radius: 12px; padding: 16px; margin-top: 24px; }
             pre { overflow-wrap: anywhere; white-space: pre-wrap; font: 12px/1.8 Consolas, monospace; margin: 8px 0 16px;
               padding: 8px 12px; border-radius: 8px; background: var(--deep); border: 1px solid var(--line); }
@@ -135,6 +139,7 @@ public static class AdminPage
               #panel { grid-template-columns: 1fr; }
               .section-head, .section-body, .connection { padding: 16px; }
               form.editor, #settings { grid-template-columns: 1fr; }
+              #messageFilters { grid-template-columns: 1fr; }
               #login { grid-template-columns: 1fr 1fr; }
               #login .field { grid-column: 1 / -1; }
             }
@@ -241,6 +246,23 @@ public static class AdminPage
               <p class="note">订阅命中任一标签即可；发布密钥须获准所有消息标签。令牌仅签发时显示。</p>
               </div>
             </section>
+            <section class="card wide">
+              <div class="section-head"><h2>消息管理</h2><span class="chip plain count" id="messageCount"></span></div>
+              <div class="section-body">
+              <form id="messageFilters" class="editor">
+                <label class="field">频道<select id="messageChannel"></select></label>
+                <label class="field">标签<select id="messageTag"></select></label>
+                <label class="field">正文关键字<input id="messageSearch" maxlength="200" placeholder="搜索消息正文"></label>
+                <button class="primary">筛选</button>
+              </form>
+              <ul id="messages"></ul>
+              <div class="message-page">
+                <span id="messagePageLabel" class="hint"></span>
+                <button id="nextMessages" type="button">更早消息</button>
+              </div>
+              <p class="note">每页最多 50 条。删除会发送墓碑并从客户端移除消息；已删除的消息不显示正文。</p>
+              </div>
+            </section>
           </main>
           </div>
           <script>
@@ -249,6 +271,8 @@ public static class AdminPage
             let editingId = null;
             let issuedValue = '';
             let catalog = { channels: [], tags: [] };
+            let messageBefore = null;
+            let messagePageNumber = 1;
             const formValues = (form) => Object.fromEntries(new FormData(form));
             const pickedIds = (picker) => [...picker.querySelectorAll('input:checked')].map(input => input.value);
             const scopeTags = () => [...catalog.tags, { id: 'uncategorized', name: '未分类' }];
@@ -325,6 +349,59 @@ public static class AdminPage
               $('#logoPreview').src = url; $('#brandLogo').src = url;
               $('#resetLogo').hidden = !settings.logoSha1;
             }
+            function setFilterOptions(select, items, allLabel) {
+              const selected = select.value;
+              select.replaceChildren(new Option(allLabel, ''));
+              for (const item of items) select.add(new Option(item.name, item.id));
+              select.value = items.some(item => item.id === selected) ? selected : '';
+            }
+            async function loadMessages(reset = false) {
+              const cursor = reset ? null : messageBefore;
+              if (reset) { messageBefore = null; messagePageNumber = 1; }
+              const query = new URLSearchParams();
+              if (cursor) query.set('before', cursor);
+              if ($('#messageChannel').value) query.set('channel', $('#messageChannel').value);
+              if ($('#messageTag').value) query.set('tag', $('#messageTag').value);
+              if ($('#messageSearch').value.trim()) query.set('q', $('#messageSearch').value.trim());
+              const page = await api('/messages?' + query.toString());
+              if (cursor) messagePageNumber++;
+              messageBefore = page.nextBefore;
+              $('#messageCount').textContent = `${page.messages.length} 条`;
+              $('#messagePageLabel').textContent = `第 ${messagePageNumber} 页`;
+              $('#nextMessages').disabled = !page.hasMore;
+              const list = $('#messages'); list.replaceChildren();
+              if (!page.messages.length) emptyList(list, '没有符合条件的消息。');
+              for (const message of page.messages) {
+                const item = document.createElement('li'); item.className = 'entry';
+                const head = document.createElement('div'); head.className = 'entry-head';
+                const title = document.createElement('strong');
+                title.textContent = message.deleted
+                  ? `# ${nameOf(catalog.channels, message.channelId)} · 已删除`
+                  : `# ${nameOf(catalog.channels, message.channelId)}`;
+                const id = document.createElement('span'); id.className = 'entry-id'; id.textContent = message.id;
+                head.append(title, id);
+                if (!message.deleted) {
+                  const remove = document.createElement('button');
+                  remove.type = 'button'; remove.className = 'danger'; remove.textContent = '删除';
+                  remove.onclick = async () => {
+                    if (!confirm(`删除消息 ${message.id}？客户端将收到删除通知。`)) return;
+                    try { await api(`/messages/${encodeURIComponent(message.id)}`, 'DELETE'); await loadMessages(true); }
+                    catch (error) { report(error); }
+                  };
+                  head.append(remove);
+                }
+                const meta = document.createElement('p'); meta.className = 'message-meta';
+                meta.textContent = `${message.createdAt} · 修订 ${message.revision} · ${message.credentialName} · 标签：${message.tags.join('、') || '未分类'}`;
+                item.append(head, meta);
+                if (!message.deleted) {
+                  const details = document.createElement('details');
+                  const summary = document.createElement('summary'); summary.textContent = '查看正文';
+                  const content = document.createElement('pre'); content.textContent = message.content;
+                  details.append(summary, content); item.append(details);
+                }
+                list.append(item);
+              }
+            }
             async function load() {
               const [settings, channels, tags, credentials] = await Promise.all([
                 api('/settings'), api('/channels'), api('/tags'), api('/credentials')
@@ -334,15 +411,25 @@ public static class AdminPage
               settingsForm.elements.retentionDays.value = settings.retentionDays;
               showLogo(settings);
               catalog = { channels, tags };
+              setFilterOptions($('#messageChannel'), channels, '全部频道');
+              setFilterOptions($('#messageTag'), scopeTags(), '全部标签');
               renderScopePickers(pickedIds($('#channelPicker')), pickedIds($('#tagPicker')));
               renderChannels(channels, tags);
               renderTags(tags);
               renderCredentials(credentials);
+              await loadMessages(true);
               $('#channelCount').textContent = channels.length;
               $('#tagCount').textContent = tags.length;
               $('#credentialCount').textContent = credentials.filter(item => !item.isRevoked).length + ' 个有效';
               showReady();
             }
+            $('#messageFilters').onsubmit = async (event) => {
+              event.preventDefault();
+              try { await loadMessages(true); } catch (error) { report(error); }
+            };
+            $('#nextMessages').onclick = async () => {
+              try { await loadMessages(); } catch (error) { report(error); }
+            };
             function renderChannels(channels, tags) {
               const list = $('#channels'); list.replaceChildren();
               if (!channels.length) emptyList(list, '还没有频道，在上方创建第一个。');

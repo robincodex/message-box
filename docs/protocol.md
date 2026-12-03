@@ -2,14 +2,15 @@
 
 本文描述消息站对外的 HTTP / WebSocket 接口。所有 JSON 字段使用 camelCase，
 时间为带时区的 ISO 8601（UTC）。消息正文格式见 [message-format.md](message-format.md)。
+可执行的发布、更新和删除请求示例见 [messages.http](messages.http)。
 
 ## 认证
 
 | 凭据 | 传递方式 | 可用接口 |
 | --- | --- | --- |
-| 发送凭据 | `Authorization: Bearer <令牌>` | `POST /v1/messages` |
+| 发送凭据 | `Authorization: Bearer <令牌>` | `POST /v1/messages`、`PUT /v1/messages/{id}`、`DELETE /v1/messages/{id}` |
 | 订阅凭据 | `Authorization: Bearer <令牌>` | `GET /v1/subscription`、`GET /v1/messages*`、`/v1/stream` |
-| 管理员令牌 | `X-Admin-Token: <令牌>` | `/admin/api/*` |
+| 管理员令牌 | `X-Admin-Token: <令牌>` | `/admin/api/*`，包括消息查询与删除 |
 
 - 发送凭据与订阅凭据在管理页签发，令牌只在签发时显示一次；消息站只保存哈希。
 - 配置项 `MessageBox:ApiToken` 会作为初始发送凭据写入，便于首次接入。
@@ -53,6 +54,9 @@
   "message": {
     "id": "d82617275cd445c69a2134d957aef5ad",
     "sequence": 42,
+    "revision": 1,
+    "updatedAt": null,
+    "deleted": false,
     "channelId": "builds",
     "contentType": "markdown",
     "content": "# 构建完成",
@@ -62,6 +66,31 @@
   "isDuplicate": false
 }
 ```
+
+## 更新和删除消息
+
+发送凭据只能更新或删除自己创建的消息；消息 ID 不变，频道和创建时间不变。
+更新后消息仍保留原创建位置，并以新 `sequence` 进入同步流。更新请求可指定 `expectedRevision`，
+仅当它等于当前修订号时才成功，否则返回 `409 revision_conflict` 和 `currentRevision`。
+更新时仍会校验凭据对新格式、正文和标签的发布权限。
+
+`PUT /v1/messages/{id}`：
+
+```json
+{
+  "contentType": "markdown",
+  "content": "# 已更新",
+  "tags": ["ci"],
+  "expectedRevision": 1
+}
+```
+
+成功返回 `200` 和更新后的完整消息；修订号递增，`updatedAt` 为编辑时间。更新不产生新消息通知。
+
+`DELETE /v1/messages/{id}` 成功返回 `204`。服务端保留消息 ID 和创建时间，并以新的 sequence
+发送删除墓碑；客户端收到后删除本地消息及不再被其他消息引用的图片缓存。重复删除不会再次推进
+同步游标，仍返回 `204`。
+管理页可以分页查看和搜索消息，并通过相同的墓碑机制删除任意消息。
 
 ## 订阅信息
 
@@ -102,6 +131,10 @@
 ```
 
 - `messages` 按 `sequence` 升序排列。
+- 每条消息包含 `revision`、`updatedAt` 和 `deleted`。同一 ID 的较高修订号覆盖客户端当前内容；
+  删除消息的 `deleted` 为 `true`，正文和标签为空，客户端应移除该消息。
+- 更新标签可能导致曾经可见的订阅者不再匹配新标签。服务端会向仅匹配历史标签的订阅者发送空内容墓碑，
+  避免泄露新标签范围之外的正文；仍匹配当前标签的订阅者收到更新后的正文。
 - 客户端应在**成功保存本批消息之后**再持久化 `nextCursor`，保证中途失败可以重放。
 - `hasMore` 为 `true` 时应立即继续请求下一批。
 - 本批为空时，`nextCursor` 可能直接前进到消息站当前末尾（跳过了不可见的消息），应以它为准。
@@ -138,9 +171,11 @@
 | 400 | `tag_not_authorized` | 凭据无权使用该标签，或无权发送未分类消息 |
 | 400 | `invalid_idempotency_key` | 幂等键长度不在 1–128 之间 |
 | 400 | `invalid_cursor` / `invalid_batch_size` | 游标为负数或 `limit` 不在 1–100 之间 |
+| 400 | `invalid_message_query` | 管理消息查询游标、页大小或关键字不合法 |
 | 401 | — | 未认证、凭据无效或用途不符 |
-| 404 | `channel_not_found` | 目标频道不存在 |
+| 404 | `channel_not_found` / `message_not_found` | 目标频道或消息不存在，或消息不属于当前发送凭据 |
 | 409 | `idempotency_conflict` | 同一幂等键对应了不同的请求内容 |
+| 409 | `revision_conflict` | 消息修订号已变化 |
 | 413 | — | 请求体超过 1 MiB |
 
 ## 限制

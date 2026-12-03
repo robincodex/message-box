@@ -72,6 +72,7 @@ public sealed record SubscriptionChannel
 [JsonSerializable(typeof(MessageEnvelope))]
 [JsonSerializable(typeof(MessageSyncBatch))]
 [JsonSerializable(typeof(PublishMessageRequest))]
+[JsonSerializable(typeof(UpdateMessageRequest))]
 [JsonSerializable(typeof(PublishMessageResult))]
 [JsonSerializable(typeof(Client.ClientSettings))]
 [JsonSerializable(typeof(string[]))]

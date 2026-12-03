@@ -6,7 +6,7 @@ using MessageBox.Core.Protocol;
 namespace MessageBox.Core.Client;
 
 /// <summary>
-/// 使用发送凭据向消息站发布消息，禁止重定向以免转发令牌。
+/// 使用发送凭据向消息站发布、更新和删除消息，禁止重定向以免转发令牌。
 /// </summary>
 public sealed class PublisherClient : IDisposable
 {
@@ -85,13 +85,66 @@ public sealed class PublisherClient : IDisposable
         }
 
         string body = await response.Content.ReadAsStringAsync(cancellationToken);
-        if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        throw CreateException(response.StatusCode, body);
+    }
+
+    /// <summary>
+    /// 更新由当前发送凭据创建的消息。
+    /// </summary>
+    /// <param name="messageId">发布时返回的稳定消息标识。</param>
+    /// <param name="request">新的内容、格式、标签和可选预期修订号。</param>
+    /// <param name="cancellationToken">取消请求的信号。</param>
+    /// <returns>服务端返回的最新消息。</returns>
+    /// <exception cref="PublishException">消息站拒绝更新请求时抛出。</exception>
+    public async Task<MessageEnvelope> UpdateAsync(
+        string messageId,
+        UpdateMessageRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        using var message = new HttpRequestMessage(
+            HttpMethod.Put,
+            $"v1/messages/{Uri.EscapeDataString(messageId)}"
+        )
         {
-            throw new PublishException(401, "unauthorized", "API 密钥无效、已撤销或不是发送凭据。");
+            Content = JsonContent.Create(request, ClientJsonContext.Default.UpdateMessageRequest),
+        };
+        using var response = await _http.SendAsync(message, cancellationToken);
+        if (response.IsSuccessStatusCode)
+        {
+            return await response.Content.ReadFromJsonAsync(
+                ClientJsonContext.Default.MessageEnvelope,
+                cancellationToken
+            ) ?? throw new InvalidDataException("消息站未返回更新后的消息。");
         }
 
-        (string code, string description) = ParseError(body);
-        throw new PublishException((int)response.StatusCode, code, description);
+        throw CreateException(
+            response.StatusCode,
+            await response.Content.ReadAsStringAsync(cancellationToken)
+        );
+    }
+
+    /// <summary>
+    /// 删除由当前发送凭据创建的消息。
+    /// </summary>
+    /// <param name="messageId">发布时返回的稳定消息标识。</param>
+    /// <param name="cancellationToken">取消请求的信号。</param>
+    /// <exception cref="PublishException">消息站拒绝删除请求时抛出。</exception>
+    public async Task DeleteAsync(string messageId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        using var response = await _http.DeleteAsync(
+            $"v1/messages/{Uri.EscapeDataString(messageId)}",
+            cancellationToken
+        );
+        if (response.IsSuccessStatusCode)
+            return;
+
+        throw CreateException(
+            response.StatusCode,
+            await response.Content.ReadAsStringAsync(cancellationToken)
+        );
     }
 
     /// <summary>
@@ -124,6 +177,30 @@ public sealed class PublisherClient : IDisposable
         catch (InvalidOperationException) { }
 
         return ("request_failed", string.IsNullOrWhiteSpace(body) ? "请求失败。" : body);
+    }
+
+    /// <summary>
+    /// 根据 HTTP 状态码和协议错误正文创建统一异常。
+    /// </summary>
+    /// <param name="statusCode">服务端状态码。</param>
+    /// <param name="body">错误正文。</param>
+    /// <returns>包含状态码、错误码和描述的异常。</returns>
+    private static PublishException CreateException(
+        System.Net.HttpStatusCode statusCode,
+        string body
+    )
+    {
+        if (statusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            return new PublishException(
+                401,
+                "unauthorized",
+                "API 密钥无效、已撤销或不是发送凭据。"
+            );
+        }
+
+        (string code, string description) = ParseError(body);
+        return new PublishException((int)statusCode, code, description);
     }
 }
 

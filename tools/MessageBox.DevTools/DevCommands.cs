@@ -170,6 +170,8 @@ internal static class DevCommands
         };
         using var client = new PublisherClient(StationUrl, PublisherToken);
         int failures = 0;
+        string? firstMessageId = null;
+        MessageEnvelope? lastMessage = null;
         try
         {
             for (int round = 1; round <= SendRounds; round++)
@@ -186,6 +188,8 @@ internal static class DevCommands
                             Guid.NewGuid().ToString("N"),
                             cancellation.Token
                         );
+                        firstMessageId ??= result.Message.Id;
+                        lastMessage = result.Message;
                         Console.WriteLine(
                             $"[{round}/{SendRounds}] #{request.ChannelId} {sample.Name} → {result.Message.Id}"
                         );
@@ -203,6 +207,46 @@ internal static class DevCommands
                 if (round < SendRounds)
                 {
                     await Task.Delay(SendInterval, cancellation.Token);
+                }
+            }
+
+            if (!cancellation.IsCancellationRequested && lastMessage is not null)
+            {
+                try
+                {
+                    MessageEnvelope updated = await client.UpdateAsync(
+                        lastMessage.Id,
+                        new UpdateMessageRequest
+                        {
+                            ContentType = MessageContentTypes.Markdown,
+                            Content = "task send 更新演示：此消息已成功更新。",
+                            Tags = lastMessage.Tags,
+                            ExpectedRevision = lastMessage.Revision,
+                        },
+                        cancellation.Token
+                    );
+                    Console.WriteLine($"更新演示：{updated.Id} → 修订 {updated.Revision}");
+                }
+                catch (Exception exception)
+                    when (exception is PublishException or HttpRequestException)
+                {
+                    failures++;
+                    Console.Error.WriteLine($"更新演示失败：{exception.Message}");
+                }
+            }
+
+            if (!cancellation.IsCancellationRequested && firstMessageId is not null)
+            {
+                try
+                {
+                    await client.DeleteAsync(firstMessageId, cancellation.Token);
+                    Console.WriteLine($"删除演示：{firstMessageId}");
+                }
+                catch (Exception exception)
+                    when (exception is PublishException or HttpRequestException)
+                {
+                    failures++;
+                    Console.Error.WriteLine($"删除演示失败：{exception.Message}");
                 }
             }
         }

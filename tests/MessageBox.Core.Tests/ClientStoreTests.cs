@@ -82,6 +82,114 @@ public sealed class ClientStoreTests
     }
 
     /// <summary>
+    /// 验证高修订号覆盖原消息、旧版本重放被忽略且更新不刷新本地接收时间。
+    /// </summary>
+    [Fact]
+    public void ApplyBatch_HigherRevisionReplacesAndStaleRevisionIsIgnored()
+    {
+        using var fixture = new StoreFixture();
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        string id = store.AddSubscription(Link, Info("first"), "First", "encrypted");
+        MessageEnvelope original = Copy(Message("message", 1), content: "original");
+        store.ApplyBatch(id, Batch(1, original));
+        fixture.Clock.Advance(TimeSpan.FromDays(1));
+        MessageEnvelope updated = Copy(
+            original,
+            sequence: 2,
+            content: "updated",
+            revision: 2,
+            updatedAt: fixture.Clock.GetUtcNow()
+        );
+        store.ApplyBatch(id, Batch(2, updated));
+        store.ApplyBatch(id, Batch(3, Copy(original, sequence: 3, content: "stale")));
+
+        CachedMessage cached = Assert.Single(store.GetMessages(id));
+        Assert.Equal(
+            ("updated", 2L, 2L),
+            (cached.Message.Content, cached.Message.Sequence, cached.Message.Revision)
+        );
+        fixture.Clock.Advance(TimeSpan.FromDays(89) + TimeSpan.FromMilliseconds(1));
+
+        Assert.Equal(1, store.DeleteExpired());
+        Assert.Empty(store.GetMessages(id));
+        Assert.Equal(3, store.GetSubscriptions().Single(item => item.Id == id).Cursor);
+    }
+
+    /// <summary>
+    /// 验证本地没有旧消息时不重新插入超过本地保留期限的更新，但仍提交同步游标。
+    /// </summary>
+    [Fact]
+    public void ApplyBatch_OldUnknownRevisionIsSkippedAndCursorAdvances()
+    {
+        using var fixture = new StoreFixture();
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        string id = store.AddSubscription(Link, Info("first"), "First", "encrypted");
+        MessageEnvelope stale = Copy(
+            Message("old", 1),
+            createdAt: fixture.Clock.GetUtcNow().AddDays(-91),
+            revision: 2,
+            updatedAt: fixture.Clock.GetUtcNow()
+        );
+
+        store.ApplyBatch(id, Batch(1, stale));
+
+        Assert.Empty(store.GetMessages(id));
+        Assert.Equal(1, store.GetSubscriptions().Single(item => item.Id == id).Cursor);
+    }
+
+    /// <summary>
+    /// 验证墓碑删除本地消息和图片引用，保留共享图片，并忽略旧修订号墓碑。
+    /// </summary>
+    [Fact]
+    public void ApplyBatch_TombstoneRemovesMessageAndOnlyUnsharedImages()
+    {
+        using var fixture = new StoreFixture();
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        string id = store.AddSubscription(Link, Info("first"), "First", "encrypted");
+        MessageEnvelope first = Message("first", 1);
+        MessageEnvelope second = Message("second", 2);
+        store.ApplyBatch(id, Batch(2, first, second));
+        string sha1 = store.Save(
+            "https://images.example/shared.png",
+            "shared"u8.ToArray(),
+            TimeSpan.FromHours(1)
+        );
+        var firstOwner = new ImageOwner("station", first.Id);
+        var secondOwner = new ImageOwner("station", second.Id);
+        store.AddReference(firstOwner, sha1);
+        store.AddReference(secondOwner, sha1);
+        MessageEnvelope latestFirst = Copy(first, sequence: 3, revision: 2, content: "edited");
+        store.ApplyBatch(id, Batch(3, latestFirst));
+
+        store.ApplyBatch(id, Batch(4, Copy(first, sequence: 4, deleted: true, content: "")));
+        Assert.Equal(
+            "edited",
+            store.GetMessages(id).Single(item => item.Message.Id == first.Id).Message.Content
+        );
+        Assert.NotNull(store.Find("https://images.example/shared.png"));
+
+        MessageEnvelope deletion = Copy(
+            second,
+            sequence: 5,
+            revision: 2,
+            deleted: true,
+            content: "",
+            tags: []
+        );
+        store.ApplyBatch(id, Batch(5, deletion));
+        Assert.Equal(first.Id, Assert.Single(store.GetMessages(id)).Message.Id);
+        Assert.Null(store.Find("https://images.example/shared.png"));
+        store.ApplyBatch(
+            id,
+            Batch(6, Copy(first, sequence: 6, revision: 3, deleted: true, content: ""))
+        );
+
+        Assert.Empty(store.GetMessages(id));
+        Assert.Null(store.Find("https://images.example/shared.png"));
+        Assert.Equal(6, store.GetSubscriptions().Single(item => item.Id == id).Cursor);
+    }
+
+    /// <summary>
     /// 验证 SQLite 在第二条写入失败时回滚第一条、订阅归属与游标。
     /// </summary>
     [Fact]
@@ -545,6 +653,42 @@ public sealed class ClientStoreTests
     /// <returns>测试批次。</returns>
     private static MessageSyncBatch Batch(long cursor, params MessageEnvelope[] messages) =>
         new() { NextCursor = cursor, Messages = messages };
+
+    /// <summary>
+    /// 复制协议消息并覆盖指定字段，构造后续修订和墓碑批次。
+    /// </summary>
+    /// <param name="message">源消息。</param>
+    /// <param name="sequence">可选的新序列号。</param>
+    /// <param name="content">可选的新正文。</param>
+    /// <param name="revision">可选的新修订号。</param>
+    /// <param name="updatedAt">可选的编辑时间。</param>
+    /// <param name="deleted">可选的删除标记。</param>
+    /// <param name="createdAt">可选的创建时间。</param>
+    /// <param name="tags">可选的新标签。</param>
+    /// <returns>复制后的协议消息。</returns>
+    private static MessageEnvelope Copy(
+        MessageEnvelope message,
+        long? sequence = null,
+        string? content = null,
+        long? revision = null,
+        DateTimeOffset? updatedAt = null,
+        bool? deleted = null,
+        DateTimeOffset? createdAt = null,
+        IReadOnlyList<string>? tags = null
+    ) =>
+        new()
+        {
+            Id = message.Id,
+            Sequence = sequence ?? message.Sequence,
+            ChannelId = message.ChannelId,
+            ContentType = message.ContentType,
+            Content = content ?? message.Content,
+            Tags = tags ?? message.Tags,
+            CreatedAt = createdAt ?? message.CreatedAt,
+            Revision = revision ?? message.Revision,
+            UpdatedAt = updatedAt ?? message.UpdatedAt,
+            Deleted = deleted ?? message.Deleted,
+        };
 
     /// <summary>
     /// 构建可验证完整正文和标签的固定消息。

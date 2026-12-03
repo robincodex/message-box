@@ -81,6 +81,38 @@ public static class MessageValidator
     }
 
     /// <summary>
+    /// 校验消息更新的内容和可选预期修订号。
+    /// </summary>
+    /// <param name="request">待校验的更新。</param>
+    /// <returns>标签规范化后的更新请求。</returns>
+    /// <exception cref="MessageValidationException">更新内容或预期修订号不合法时抛出。</exception>
+    public static UpdateMessageRequest Validate(UpdateMessageRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.ExpectedRevision is <= 0)
+        {
+            throw new MessageValidationException("invalid_revision", "预期修订号必须大于零。");
+        }
+
+        PublishMessageRequest normalized = Validate(
+            new PublishMessageRequest
+            {
+                ChannelId = "update",
+                ContentType = request.ContentType,
+                Content = request.Content,
+                Tags = request.Tags,
+            }
+        );
+        return new UpdateMessageRequest
+        {
+            ContentType = normalized.ContentType,
+            Content = normalized.Content,
+            Tags = normalized.Tags,
+            ExpectedRevision = request.ExpectedRevision,
+        };
+    }
+
+    /// <summary>
     /// 根据凭据授权及频道标签策略校验消息是否允许发送。
     /// </summary>
     /// <param name="request">待授权的消息请求。</param>

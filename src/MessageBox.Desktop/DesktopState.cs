@@ -359,7 +359,9 @@ internal sealed class DesktopState : IAsyncDisposable
         IReadOnlySet<string> tags = subscription.NotifyTags;
         return messages
             .Where(message =>
-                NotificationRules.Matches(message, tags)
+                !message.Deleted
+                && message.Revision == 1
+                && NotificationRules.Matches(message, tags)
                 && _notified.TryMark(subscription.StationId, message.Id)
             )
             .ToList();

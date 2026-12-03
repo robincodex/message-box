@@ -81,6 +81,47 @@ public sealed class MessageEnvelope
     /// 获取消息的 UTC 创建时间。
     /// </summary>
     public DateTimeOffset CreatedAt { get; init; }
+
+    /// <summary>
+    /// 获取当前消息修订号；首次发送为 1。
+    /// </summary>
+    public long Revision { get; init; } = 1;
+
+    /// <summary>
+    /// 获取最近编辑时间；未编辑时为空。
+    /// </summary>
+    public DateTimeOffset? UpdatedAt { get; init; }
+
+    /// <summary>
+    /// 获取消息是否为删除墓碑。
+    /// </summary>
+    public bool Deleted { get; init; }
+}
+
+/// <summary>
+/// 描述对既有消息执行的内容更新。
+/// </summary>
+public sealed record UpdateMessageRequest
+{
+    /// <summary>
+    /// 获取或初始化内容格式标识。
+    /// </summary>
+    public string ContentType { get; init; } = MessageContentTypes.Markdown;
+
+    /// <summary>
+    /// 获取或初始化消息正文。
+    /// </summary>
+    public string Content { get; init; } = "";
+
+    /// <summary>
+    /// 获取或初始化消息标签标识列表。
+    /// </summary>
+    public IReadOnlyList<string> Tags { get; init; } = [];
+
+    /// <summary>
+    /// 获取或初始化可选的预期修订号。
+    /// </summary>
+    public long? ExpectedRevision { get; init; }
 }
 
 /// <summary>

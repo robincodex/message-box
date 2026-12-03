@@ -32,7 +32,7 @@ tasks:
       - dotnet run --project "tools\MessageBox.DevTools\MessageBox.DevTools.csproj" -- db
 
   send:
-    desc: 每 5 秒向开发消息站发送一轮全部格式的示例消息，共 10 轮
+    desc: 每 5 秒发送一轮示例消息共 10 轮，并演示更新和删除
     cmds:
       - dotnet run --project "tools\MessageBox.DevTools\MessageBox.DevTools.csproj" -- send
 

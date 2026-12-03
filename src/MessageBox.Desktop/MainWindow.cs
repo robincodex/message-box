@@ -404,8 +404,18 @@ internal sealed class MainWindow : Window
                 {
                     MessageEnvelope message = item.Message;
                     context.Get<TextBlock>("channel").Text = $"# {ChannelName(item)}";
-                    context.Get<TextBlock>("time").Text =
-                        $"{message.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+                    TextBlock time = context.Get<TextBlock>("time");
+                    time.Text =
+                        $"{message.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
+                        + (message.UpdatedAt is null ? "" : $" · {L.T("已编辑", "Edited")}");
+                    time.ToolTip(
+                        message.UpdatedAt is { } updatedAt
+                            ? L.T(
+                                $"编辑时间：{updatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}",
+                                $"Edited at: {updatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
+                            )
+                            : null
+                    );
                     context.Get<TextBlock>("tags").Text =
                         message.Tags.Count == 0
                             ? ""
@@ -1139,7 +1149,7 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 当新列表只是在当前列表末尾追加了新消息时，增量追加到绑定集合，保留虚拟列表已测量的行高与用户滚动位置。
+    /// 消息键顺序不变时原位替换修订并追加新消息，保留虚拟列表行高与用户滚动位置。
     /// 删除类变化不走增量：MewUI 0.22.1 移除已实现的行后布局会越界，因此整体重新绑定。
     /// </summary>
     /// <param name="visible">新的可见消息（时间正序）。</param>
@@ -1153,6 +1163,8 @@ internal sealed class MainWindow : Window
         {
             if (MessageKey(_messageItems[i]) != MessageKey(visible[i]))
                 return false;
+            if (_messageItems[i].Message.Revision != visible[i].Message.Revision)
+                _messageItems[i] = visible[i];
         }
         for (int i = count; i < visible.Length; i++)
             _messageItems.Add(visible[i]);

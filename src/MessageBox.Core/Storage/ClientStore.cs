@@ -298,6 +298,8 @@ public sealed class ClientStore : IImageCache
                 || string.IsNullOrWhiteSpace(message.ChannelId)
                 || message.Sequence <= previous
                 || message.Sequence > batch.NextCursor
+                || message.Revision < 1
+                || message.Deleted && (message.Content.Length != 0 || message.Tags.Count != 0)
             )
             {
                 throw new InvalidDataException("消息批次包含无效标识或乱序消息。");
@@ -305,6 +307,10 @@ public sealed class ClientStore : IImageCache
             previous = message.Sequence;
         }
 
+        long receiptCutoff = _clock
+            .GetUtcNow()
+            .AddDays(-GetSettings().RetentionDays)
+            .ToUnixTimeMilliseconds();
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         string stationId = connection.QuerySingle<string>(
@@ -314,14 +320,71 @@ public sealed class ClientStore : IImageCache
         );
         foreach (MessageEnvelope message in batch.Messages)
         {
+            ClientMessageRow? existing = connection.QuerySingleOrDefault<ClientMessageRow>(
+                """
+                SELECT station_id AS StationId, payload AS Payload, received_at AS ReceivedAt
+                FROM client_messages WHERE station_id = @StationId AND id = @MessageId;
+                """,
+                new { StationId = stationId, MessageId = message.Id },
+                transaction
+            );
+            MessageEnvelope? cached = existing is null
+                ? null
+                : JsonSerializer.Deserialize(
+                    existing.Payload,
+                    ClientJsonContext.Default.MessageEnvelope
+                ) ?? throw new JsonException("本地消息为空。");
+            if (message.Deleted)
+            {
+                if (cached is not null && message.Revision > cached.Revision)
+                {
+                    DeleteMessageImageReferences(connection, transaction, stationId, message.Id);
+                    connection.Execute(
+                        "DELETE FROM client_messages WHERE station_id = @StationId AND id = @MessageId;",
+                        new { StationId = stationId, MessageId = message.Id },
+                        transaction
+                    );
+                }
+                continue;
+            }
+
+            if (cached is not null && message.Revision <= cached.Revision)
+            {
+                connection.Execute(
+                    """
+                    INSERT OR IGNORE INTO client_message_subscriptions
+                        (subscription_id, station_id, message_id)
+                    VALUES (@SubscriptionId, @StationId, @MessageId);
+                    """,
+                    new
+                    {
+                        SubscriptionId = subscriptionId,
+                        StationId = stationId,
+                        MessageId = message.Id,
+                    },
+                    transaction
+                );
+                continue;
+            }
+
+            if (cached is null && message.CreatedAt.ToUnixTimeMilliseconds() < receiptCutoff)
+                continue;
+
+            if (cached is not null)
+            {
+                DeleteMessageImageReferences(connection, transaction, stationId, message.Id);
+            }
             string payload = JsonSerializer.Serialize(
                 message,
                 ClientJsonContext.Default.MessageEnvelope
             );
             connection.Execute(
                 """
-                INSERT OR IGNORE INTO client_messages (station_id, id, channel_id, sequence, created_at, received_at, payload)
-                VALUES (@StationId, @Id, @ChannelId, @Sequence, @CreatedAt, @ReceivedAt, @Payload);
+                INSERT INTO client_messages (station_id, id, channel_id, sequence, created_at, received_at, payload)
+                VALUES (@StationId, @Id, @ChannelId, @Sequence, @CreatedAt, @ReceivedAt, @Payload)
+                ON CONFLICT (station_id, id) DO UPDATE SET
+                    channel_id = excluded.channel_id, sequence = excluded.sequence,
+                    created_at = excluded.created_at, payload = excluded.payload;
                 INSERT OR IGNORE INTO client_message_subscriptions (subscription_id, station_id, message_id)
                 VALUES (@SubscriptionId, @StationId, @Id);
                 """,
@@ -332,7 +395,8 @@ public sealed class ClientStore : IImageCache
                     message.ChannelId,
                     message.Sequence,
                     CreatedAt = message.CreatedAt.ToUnixTimeMilliseconds(),
-                    ReceivedAt = _clock.GetUtcNow().ToUnixTimeMilliseconds(),
+                    ReceivedAt = existing?.ReceivedAt
+                        ?? _clock.GetUtcNow().ToUnixTimeMilliseconds(),
                     Payload = payload,
                     SubscriptionId = subscriptionId,
                 },
@@ -557,6 +621,51 @@ public sealed class ClientStore : IImageCache
     }
 
     /// <summary>
+    /// 删除指定消息的图片引用，并清理已不再被其他消息引用的图片内容。
+    /// </summary>
+    /// <param name="connection">当前批次连接。</param>
+    /// <param name="transaction">保护批次原子性的事务。</param>
+    /// <param name="stationId">消息站标识。</param>
+    /// <param name="messageId">稳定消息标识。</param>
+    private static void DeleteMessageImageReferences(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string stationId,
+        string messageId
+    )
+    {
+        string[] hashes = connection
+            .Query<string>(
+                """
+                SELECT sha1 FROM client_message_images
+                WHERE station_id = @StationId AND message_id = @MessageId;
+                """,
+                new { StationId = stationId, MessageId = messageId },
+                transaction
+            )
+            .ToArray();
+        connection.Execute(
+            "DELETE FROM client_message_images WHERE station_id = @StationId AND message_id = @MessageId;",
+            new { StationId = stationId, MessageId = messageId },
+            transaction
+        );
+        foreach (string sha1 in hashes)
+        {
+            connection.Execute(
+                """
+                DELETE FROM client_image_blobs
+                WHERE sha1 = @Sha1
+                  AND NOT EXISTS (
+                      SELECT 1 FROM client_message_images WHERE sha1 = @Sha1
+                  );
+                """,
+                new { Sha1 = sha1 },
+                transaction
+            );
+        }
+    }
+
+    /// <summary>
     /// 读取消息站 logo 缓存。
     /// </summary>
     /// <param name="stationId">消息站标识。</param>
@@ -621,6 +730,11 @@ internal sealed class ClientMessageRow
     /// 获取或设置完整消息的 JSON。
     /// </summary>
     public string Payload { get; set; } = "";
+
+    /// <summary>
+    /// 获取或设置消息首次写入本地缓存的接收时间。
+    /// </summary>
+    public long ReceivedAt { get; set; }
 }
 
 /// <summary>

@@ -156,6 +156,45 @@ public sealed class MessageValidatorTests
     }
 
     /// <summary>
+    /// 验证更新请求沿用消息内容校验并规范化标签，同时保留可选预期修订号。
+    /// </summary>
+    [Fact]
+    public void ValidateUpdate_NormalizesTagsAndKeepsExpectedRevision()
+    {
+        UpdateMessageRequest normalized = MessageValidator.Validate(
+            new UpdateMessageRequest
+            {
+                ContentType = MessageContentTypes.Card,
+                Content = """[{"type":"card","modules":[{"type":"divider"}]}]""",
+                Tags = ["ops", "build"],
+                ExpectedRevision = 4,
+            }
+        );
+
+        Assert.Equal(MessageContentTypes.Card, normalized.ContentType);
+        Assert.Equal(["build", "ops"], normalized.Tags);
+        Assert.Equal(4, normalized.ExpectedRevision);
+    }
+
+    /// <summary>
+    /// 验证更新请求拒绝零或负数的预期修订号。
+    /// </summary>
+    /// <param name="revision">无效预期修订号。</param>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void ValidateUpdate_RejectsNonPositiveExpectedRevision(long revision)
+    {
+        MessageValidationException exception = Assert.Throws<MessageValidationException>(() =>
+            MessageValidator.Validate(
+                new UpdateMessageRequest { Content = "body", ExpectedRevision = revision }
+            )
+        );
+
+        Assert.Equal("invalid_revision", exception.Code);
+    }
+
+    /// <summary>
     /// 验证凭据必须明确授权目标频道，除非其包含全部频道权限。
     /// </summary>
     [Fact]

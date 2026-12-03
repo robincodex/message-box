@@ -143,6 +143,54 @@ admin.MapDelete("/tags/{id}", (string id) =>
     stationStore.DeleteTag(id) ? Results.NoContent() : Results.NotFound()
 );
 admin.MapGet("/credentials", () => Results.Ok(stationStore.GetCredentials()));
+admin.MapGet("/messages", (long? before, int? limit, string? channel, string? tag, string? q) =>
+{
+    try
+    {
+        StoredMessagePage page = messageStore.GetAdminMessages(
+            before,
+            limit ?? 50,
+            channel,
+            tag,
+            q
+        );
+        IReadOnlyDictionary<string, string> credentialNames = stationStore
+            .GetCredentials()
+            .ToDictionary(item => item.Id, item => item.Name, StringComparer.Ordinal);
+        return Results.Ok(
+            new
+            {
+                Messages = page.Messages.Select(item => new
+                {
+                    item.Message.Id,
+                    item.Message.Sequence,
+                    item.Message.ChannelId,
+                    item.Message.ContentType,
+                    item.Message.Content,
+                    item.Message.Tags,
+                    item.Message.CreatedAt,
+                    item.Message.Revision,
+                    item.Message.UpdatedAt,
+                    item.Message.Deleted,
+                    item.CredentialId,
+                    CredentialName = credentialNames.GetValueOrDefault(
+                        item.CredentialId,
+                        "已删除的凭据"
+                    ),
+                }),
+                page.NextBefore,
+                page.HasMore,
+            }
+        );
+    }
+    catch (MessageValidationException exception)
+    {
+        return Results.BadRequest(new { error = exception.Code, message = exception.Message });
+    }
+});
+admin.MapDelete("/messages/{id}", (string id) =>
+    messageStore.DeleteMessage(id) ? Results.NoContent() : Results.NotFound()
+);
 admin.MapPost("/credentials", (SaveCredentialRequest request) =>
     RunAdmin(() =>
         stationStore.IssueCredential(request.Name, request.Kind, ToCredentialScope(request))
@@ -249,6 +297,63 @@ app.MapPost("/v1/messages", (HttpContext context, PublishMessageRequest request)
     {
         return Results.BadRequest(new { error = exception.Code, message = exception.Message });
     }
+});
+app.MapPut("/v1/messages/{id}", (HttpContext context, string id, UpdateMessageRequest request) =>
+{
+    AuthenticatedCredential? credential = Authenticate(context, stationStore);
+    if (credential?.Kind != CredentialKinds.Publisher)
+        return Results.Unauthorized();
+
+    MessageEnvelope? current = messageStore.GetMessageForUpdate(id, credential.Id);
+    if (current is null)
+        return Results.NotFound(new { error = "message_not_found" });
+    try
+    {
+        UpdateMessageRequest validated = MessageValidator.Validate(request);
+        var authorizationRequest = new PublishMessageRequest
+        {
+            ChannelId = current.ChannelId,
+            ContentType = validated.ContentType,
+            Content = validated.Content,
+            Tags = validated.Tags,
+        };
+        ChannelPublishPolicy? channelPolicy = stationStore.GetChannelPolicy(current.ChannelId);
+        if (channelPolicy is null)
+            return Results.NotFound(new { error = "channel_not_found" });
+        MessageValidator.ValidateAuthorization(
+            authorizationRequest,
+            credential.Scope,
+            channelPolicy
+        );
+        MessageEnvelope? updated = messageStore.UpdateMessage(id, credential.Id, validated);
+        return updated is null
+            ? Results.NotFound(new { error = "message_not_found" })
+            : Results.Ok(updated);
+    }
+    catch (MessageRevisionConflictException exception)
+    {
+        return Results.Conflict(
+            new
+            {
+                error = "revision_conflict",
+                message = exception.Message,
+                currentRevision = exception.CurrentRevision,
+            }
+        );
+    }
+    catch (MessageValidationException exception)
+    {
+        return Results.BadRequest(new { error = exception.Code, message = exception.Message });
+    }
+});
+app.MapDelete("/v1/messages/{id}", (HttpContext context, string id) =>
+{
+    AuthenticatedCredential? credential = Authenticate(context, stationStore);
+    if (credential?.Kind != CredentialKinds.Publisher)
+        return Results.Unauthorized();
+    return messageStore.DeleteMessage(id, credential.Id)
+        ? Results.NoContent()
+        : Results.NotFound(new { error = "message_not_found" });
 });
 app.MapGet("/v1/messages", (HttpContext context, long? after, int? limit) =>
 {
@@ -388,6 +493,7 @@ static IReadOnlyDictionary<string, IReadOnlyCollection<string>> ReadInitialCatal
 /// </summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(PublishMessageRequest))]
+[JsonSerializable(typeof(UpdateMessageRequest))]
 [JsonSerializable(typeof(PublishMessageResult))]
 [JsonSerializable(typeof(MessageSyncBatch))]
 [JsonSerializable(typeof(StationSettings))]

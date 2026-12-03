@@ -285,6 +285,295 @@ public sealed class MessageStoreTests
     }
 
     /// <summary>
+    /// 验证更新只替换当前消息，稳定保留标识、频道和创建时间，并递增修订号与序列。
+    /// </summary>
+    [Fact]
+    public void UpdateMessage_ReplacesCurrentEnvelopeAndAdvancesRevisionAndSequence()
+    {
+        using var fixture = new StoreFixture();
+        const string cardContent = """[{"type":"card","modules":[{"type":"divider"}]}]""";
+        MessageEnvelope original = fixture
+            .Store.Publish(Request("general", "before", "build"), "credential-1")
+            .Message;
+        fixture.Clock.Advance(TimeSpan.FromSeconds(3));
+
+        MessageEnvelope updated = fixture.Store.UpdateMessage(
+            original.Id,
+            "credential-1",
+            new UpdateMessageRequest
+            {
+                ContentType = MessageContentTypes.Card,
+                Content = cardContent,
+                Tags = ["ops"],
+                ExpectedRevision = 1,
+            }
+        )!;
+
+        Assert.Equal(original.Id, updated.Id);
+        Assert.Equal(original.ChannelId, updated.ChannelId);
+        Assert.Equal(original.CreatedAt, updated.CreatedAt);
+        Assert.Equal((2L, 2L), (updated.Sequence, updated.Revision));
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddSeconds(3), updated.UpdatedAt);
+        Assert.Equal(
+            ("card", cardContent, false),
+            (updated.ContentType, updated.Content, updated.Deleted)
+        );
+        Assert.Equal(["ops"], updated.Tags);
+        MessageEnvelope synced = Assert.Single(fixture.Store.GetBatch(original.Sequence).Messages);
+        Assert.Equal(
+            (updated.Id, updated.Sequence, updated.Revision, updated.Content),
+            (synced.Id, synced.Sequence, synced.Revision, synced.Content)
+        );
+        Assert.Equal(updated.Tags, synced.Tags);
+        Assert.Single(fixture.Store.GetAdminMessages(null).Messages);
+    }
+
+    /// <summary>
+    /// 验证更新拒绝其他凭据，并在预期修订号冲突时不修改消息。
+    /// </summary>
+    [Fact]
+    public void UpdateMessage_EnforcesOwnerAndExpectedRevision()
+    {
+        using var fixture = new StoreFixture();
+        MessageEnvelope original = fixture
+            .Store.Publish(Request("general", "original"), "owner")
+            .Message;
+        var update = new UpdateMessageRequest { Content = "changed", ExpectedRevision = 2 };
+
+        Assert.Null(fixture.Store.UpdateMessage(original.Id, "other", update));
+        MessageRevisionConflictException conflict = Assert.Throws<MessageRevisionConflictException>(
+            () =>
+                fixture.Store.UpdateMessage(original.Id, "owner", update)
+        );
+
+        Assert.Equal(1, conflict.CurrentRevision);
+        MessageEnvelope unchanged = Assert.Single(fixture.Store.GetBatch(0).Messages);
+        Assert.Equal(
+            (original.Id, original.Sequence, original.Revision, original.Content),
+            (unchanged.Id, unchanged.Sequence, unchanged.Revision, unchanged.Content)
+        );
+    }
+
+    /// <summary>
+    /// 验证删除产生空墓碑、重复删除不推进游标，并禁止后续编辑。
+    /// </summary>
+    [Fact]
+    public void DeleteMessage_CreatesIdempotentTombstoneAndPreventsUpdate()
+    {
+        using var fixture = new StoreFixture();
+        MessageEnvelope original = fixture
+            .Store.Publish(Request("general", "original", "build"), "owner")
+            .Message;
+
+        Assert.False(fixture.Store.DeleteMessage(original.Id, "other"));
+        Assert.True(fixture.Store.DeleteMessage(original.Id, "owner"));
+        MessageEnvelope tombstone = Assert.Single(
+            fixture.Store.GetBatch(original.Sequence).Messages
+        );
+        long sequenceAfterDelete = tombstone.Sequence;
+        Assert.True(fixture.Store.DeleteMessage(original.Id, "owner"));
+
+        Assert.Equal(original.Id, tombstone.Id);
+        Assert.Equal(original.CreatedAt, tombstone.CreatedAt);
+        Assert.Equal(2, tombstone.Revision);
+        Assert.Equal(2, sequenceAfterDelete);
+        Assert.Equal(DateTimeOffset.UnixEpoch, tombstone.UpdatedAt);
+        Assert.True(tombstone.Deleted);
+        Assert.Equal("", tombstone.Content);
+        Assert.Empty(tombstone.Tags);
+        Assert.Empty(fixture.Store.GetBatch(sequenceAfterDelete).Messages);
+        Assert.Null(
+            fixture.Store.UpdateMessage(
+                original.Id,
+                "owner",
+                new UpdateMessageRequest { Content = "resurrect" }
+            )
+        );
+    }
+
+    /// <summary>
+    /// 验证管理员删除不要求发送凭据，并为订阅端生成消息墓碑。
+    /// </summary>
+    [Fact]
+    public void DeleteMessage_AdminDeletesMessageWithoutCredential()
+    {
+        using var fixture = new StoreFixture();
+        MessageEnvelope original = fixture
+            .Store.Publish(Request("general", "original"), "owner")
+            .Message;
+
+        Assert.True(fixture.Store.DeleteMessage(original.Id));
+
+        MessageEnvelope tombstone = Assert.Single(
+            fixture.Store.GetBatch(original.Sequence).Messages
+        );
+        Assert.Equal(original.Id, tombstone.Id);
+        Assert.True(tombstone.Deleted);
+    }
+
+    /// <summary>
+    /// 验证标签变更向旧标签订阅者发送空墓碑，向新标签订阅者发送更新正文。
+    /// </summary>
+    [Fact]
+    public void GetBatch_TagScopeTransitionRedactsOutOfScopeUpdate()
+    {
+        using var fixture = new StoreFixture();
+        MessageEnvelope original = fixture
+            .Store.Publish(Request("general", "visible before", "build"), "owner")
+            .Message;
+        fixture.Store.UpdateMessage(
+            original.Id,
+            "owner",
+            new UpdateMessageRequest { Content = "visible after", Tags = ["ops"] }
+        );
+        var previousTagScope = new CredentialScope
+        {
+            AllChannels = true,
+            TagIds = new HashSet<string>(["build"], StringComparer.Ordinal),
+        };
+        var currentTagScope = new CredentialScope
+        {
+            AllChannels = true,
+            TagIds = new HashSet<string>(["ops"], StringComparer.Ordinal),
+        };
+
+        MessageEnvelope previousTagEvent = Assert.Single(
+            fixture.Store.GetBatch(original.Sequence, previousTagScope).Messages
+        );
+        MessageEnvelope currentTagEvent = Assert.Single(
+            fixture.Store.GetBatch(original.Sequence, currentTagScope).Messages
+        );
+
+        Assert.True(previousTagEvent.Deleted);
+        Assert.Equal("", previousTagEvent.Content);
+        Assert.Empty(previousTagEvent.Tags);
+        Assert.False(currentTagEvent.Deleted);
+        Assert.Equal("visible after", currentTagEvent.Content);
+        Assert.Equal(["ops"], currentTagEvent.Tags);
+    }
+
+    /// <summary>
+    /// 验证管理消息按游标倒序分页，并将正文搜索字符按字面值匹配。
+    /// </summary>
+    [Fact]
+    public void GetAdminMessages_PaginatesInDescendingOrderAndFiltersLiterally()
+    {
+        using var fixture = new StoreFixture();
+        MessageEnvelope first = fixture
+            .Store.Publish(Request("build", "needle %_value", "ops"), "credential-1")
+            .Message;
+        MessageEnvelope second = fixture
+            .Store.Publish(Request("alerts", "different", "urgent"), "credential-2")
+            .Message;
+        MessageEnvelope third = fixture
+            .Store.Publish(Request("build", "last", "ops"), "credential-1")
+            .Message;
+
+        StoredMessagePage page = fixture.Store.GetAdminMessages(null, 2);
+        StoredMessagePage next = fixture.Store.GetAdminMessages(page.NextBefore, 2);
+        StoredMessagePage filtered = fixture.Store.GetAdminMessages(
+            null,
+            channelId: "build",
+            tagId: "ops",
+            search: "%_"
+        );
+
+        Assert.Equal([third.Id, second.Id], page.Messages.Select(item => item.Message.Id));
+        Assert.True(page.HasMore);
+        Assert.Equal(second.Sequence, page.NextBefore);
+        Assert.Equal([first.Id], next.Messages.Select(item => item.Message.Id));
+        Assert.False(next.HasMore);
+        Assert.Equal([first.Id], filtered.Messages.Select(item => item.Message.Id));
+        Assert.Equal("credential-1", filtered.Messages[0].CredentialId);
+    }
+
+    /// <summary>
+    /// 验证管理消息查询拒绝非正的游标。
+    /// </summary>
+    /// <param name="before">无效的独占游标。</param>
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    public void GetAdminMessages_RejectsNonPositiveCursor(long before)
+    {
+        using var fixture = new StoreFixture();
+
+        MessageValidationException exception = Assert.Throws<MessageValidationException>(() =>
+            fixture.Store.GetAdminMessages(before)
+        );
+
+        Assert.Equal("invalid_message_query", exception.Code);
+    }
+
+    /// <summary>
+    /// 验证管理消息查询仅接受 1 至 50 条的页大小。
+    /// </summary>
+    /// <param name="limit">无效页大小。</param>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(51)]
+    public void GetAdminMessages_RejectsPageSizeOutsideOneToFifty(int limit)
+    {
+        using var fixture = new StoreFixture();
+
+        MessageValidationException exception = Assert.Throws<MessageValidationException>(() =>
+            fixture.Store.GetAdminMessages(null, limit)
+        );
+
+        Assert.Equal("invalid_message_query", exception.Code);
+    }
+
+    /// <summary>
+    /// 验证管理消息查询拒绝超过 200 个字符的搜索词。
+    /// </summary>
+    [Fact]
+    public void GetAdminMessages_RejectsSearchLongerThan200Characters()
+    {
+        using var fixture = new StoreFixture();
+
+        MessageValidationException exception = Assert.Throws<MessageValidationException>(() =>
+            fixture.Store.GetAdminMessages(null, search: new string('a', 201))
+        );
+
+        Assert.Equal("invalid_message_query", exception.Code);
+    }
+
+    /// <summary>
+    /// 验证发送幂等记录通过稳定 id 查找，在原消息更新序列后仍能重放。
+    /// </summary>
+    [Fact]
+    public void Publish_ActiveIdempotencyKeyAfterUpdateReturnsCurrentMessage()
+    {
+        using var fixture = new StoreFixture();
+        MessageEnvelope original = fixture
+            .Store.Publish(Request("general", "original"), "credential-1", "key")
+            .Message;
+        MessageEnvelope updated = fixture.Store.UpdateMessage(
+            original.Id,
+            "credential-1",
+            new UpdateMessageRequest { Content = "updated" }
+        )!;
+
+        PublishMessageResult retry = fixture.Store.Publish(
+            Request("general", "original"),
+            "credential-1",
+            "key"
+        );
+
+        Assert.True(retry.IsDuplicate);
+        Assert.Equal(
+            (updated.Id, updated.Sequence, updated.Revision, updated.Content),
+            (
+                retry.Message.Id,
+                retry.Message.Sequence,
+                retry.Message.Revision,
+                retry.Message.Content
+            )
+        );
+        Assert.Single(fixture.Store.GetBatch(0).Messages);
+    }
+
+    /// <summary>
     /// 验证站端保留清理只删除截止时间之前的消息，并且新消息序列不会回退。
     /// </summary>
     [Fact]

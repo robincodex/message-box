@@ -27,6 +27,11 @@ public sealed class MessageStore
             content_type TEXT NOT NULL,
             content TEXT NOT NULL,
             tags_json TEXT NOT NULL,
+            sync_tags_json TEXT NOT NULL,
+            credential_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            updated_at_unix_ms INTEGER,
+            deleted INTEGER NOT NULL DEFAULT 0,
             created_at_unix_ms INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS ix_messages_channel_sequence
@@ -35,10 +40,10 @@ public sealed class MessageStore
             credential_id TEXT NOT NULL,
             key TEXT NOT NULL,
             request_hash TEXT NOT NULL,
-            message_sequence INTEGER NOT NULL,
+            message_id TEXT NOT NULL,
             expires_at_unix_ms INTEGER NOT NULL,
             PRIMARY KEY (credential_id, key),
-            FOREIGN KEY (message_sequence) REFERENCES messages(sequence) ON DELETE CASCADE
+            FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
         );
         """;
 
@@ -111,7 +116,7 @@ public sealed class MessageStore
             var existing = connection.QuerySingleOrDefault<IdempotencyDbRow>(
                 """
                 SELECT request_hash AS RequestHash,
-                       message_sequence AS MessageSequence,
+                       message_id AS MessageId,
                        expires_at_unix_ms AS ExpiresAtUnixMs
                 FROM idempotency_keys
                 WHERE credential_id = @CredentialId AND key = @Key;
@@ -132,10 +137,10 @@ public sealed class MessageStore
                     throw new IdempotencyConflictException();
                 }
 
-                MessageEnvelope previous = ReadBySequence(
+                MessageEnvelope previous = ReadByMessageId(
                     connection,
                     transaction,
-                    existing.MessageSequence
+                    existing.MessageId
                 );
                 transaction.Commit();
                 return new PublishMessageResult { Message = previous, IsDuplicate = true };
@@ -154,8 +159,12 @@ public sealed class MessageStore
         string messageId = Guid.NewGuid().ToString("N");
         connection.Execute(
             """
-            INSERT INTO messages (id, channel_id, content_type, content, tags_json, created_at_unix_ms)
-            VALUES (@Id, @ChannelId, @ContentType, @Content, @TagsJson, @CreatedAtUnixMs);
+            INSERT INTO messages
+                (id, channel_id, content_type, content, tags_json, sync_tags_json,
+                 credential_id, revision, created_at_unix_ms)
+            VALUES
+                (@Id, @ChannelId, @ContentType, @Content, @TagsJson, @SyncTagsJson,
+                 @CredentialId, 1, @CreatedAtUnixMs);
             """,
             new
             {
@@ -164,6 +173,8 @@ public sealed class MessageStore
                 normalized.ContentType,
                 normalized.Content,
                 TagsJson = JsonSerializer.Serialize(normalized.Tags),
+                SyncTagsJson = JsonSerializer.Serialize(InitialSyncTags(normalized.Tags)),
+                CredentialId = credentialId,
                 CreatedAtUnixMs = storedAt.ToUnixTimeMilliseconds(),
             },
             transaction
@@ -182,6 +193,7 @@ public sealed class MessageStore
             Content = normalized.Content,
             Tags = normalized.Tags,
             CreatedAt = storedAt,
+            Revision = 1,
         };
 
         if (idempotencyKey is not null)
@@ -189,16 +201,16 @@ public sealed class MessageStore
             connection.Execute(
                 """
                 INSERT INTO idempotency_keys
-                    (credential_id, key, request_hash, message_sequence, expires_at_unix_ms)
+                    (credential_id, key, request_hash, message_id, expires_at_unix_ms)
                 VALUES
-                    (@CredentialId, @Key, @RequestHash, @MessageSequence, @ExpiresAtUnixMs);
+                    (@CredentialId, @Key, @RequestHash, @MessageId, @ExpiresAtUnixMs);
                 """,
                 new
                 {
                     CredentialId = credentialId,
                     Key = idempotencyKey,
                     RequestHash = requestHash,
-                    MessageSequence = sequence,
+                    MessageId = messageId,
                     ExpiresAtUnixMs = storedAt
                         .Add(MessageLimits.IdempotencyKeyLifetime)
                         .ToUnixTimeMilliseconds(),
@@ -209,6 +221,247 @@ public sealed class MessageStore
 
         transaction.Commit();
         return new PublishMessageResult { Message = message, IsDuplicate = false };
+    }
+
+    /// <summary>
+    /// 读取指定发送凭据可更新的活动消息。
+    /// </summary>
+    /// <param name="messageId">稳定消息标识。</param>
+    /// <param name="credentialId">原发送凭据标识。</param>
+    /// <returns>归属凭据的活动消息；不存在、已删除或不属于该凭据时返回 null。</returns>
+    public MessageEnvelope? GetMessageForUpdate(string messageId, string credentialId)
+    {
+        using var connection = OpenConnection();
+        MessageDbRow? row = connection.QuerySingleOrDefault<MessageDbRow>(
+            """
+            SELECT sequence AS Sequence, id AS Id, channel_id AS ChannelId,
+                   content_type AS ContentType, content AS Content, tags_json AS TagsJson,
+                   sync_tags_json AS SyncTagsJson, credential_id AS CredentialId,
+                   revision AS Revision, updated_at_unix_ms AS UpdatedAtUnixMs,
+                   deleted AS Deleted, created_at_unix_ms AS CreatedAtUnixMs
+            FROM messages
+            WHERE id = @MessageId AND credential_id = @CredentialId AND deleted = 0;
+            """,
+            new { MessageId = messageId, CredentialId = credentialId }
+        );
+        return row is null ? null : Map(row);
+    }
+
+    /// <summary>
+    /// 原子更新消息内容、标签、修订号和同步序列。
+    /// </summary>
+    /// <param name="messageId">稳定消息标识。</param>
+    /// <param name="credentialId">原发送凭据标识。</param>
+    /// <param name="request">已通过内容校验和授权检查的更新。</param>
+    /// <returns>更新后的消息；消息缺失、已删除或不属于该凭据时返回 null。</returns>
+    /// <exception cref="MessageRevisionConflictException">预期修订号与当前修订号不匹配时抛出。</exception>
+    public MessageEnvelope? UpdateMessage(
+        string messageId,
+        string credentialId,
+        UpdateMessageRequest request
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(credentialId);
+        UpdateMessageRequest normalized = MessageValidator.Validate(request);
+        long now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        using var connection = OpenConnection();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        MessageDbRow? existing = connection.QuerySingleOrDefault<MessageDbRow>(
+            """
+            SELECT sequence AS Sequence, id AS Id, channel_id AS ChannelId,
+                   content_type AS ContentType, content AS Content, tags_json AS TagsJson,
+                   sync_tags_json AS SyncTagsJson, credential_id AS CredentialId,
+                   revision AS Revision, updated_at_unix_ms AS UpdatedAtUnixMs,
+                   deleted AS Deleted, created_at_unix_ms AS CreatedAtUnixMs
+            FROM messages
+            WHERE id = @MessageId AND credential_id = @CredentialId AND deleted = 0;
+            """,
+            new { MessageId = messageId, CredentialId = credentialId },
+            transaction
+        );
+        if (existing is null)
+            return null;
+        if (
+            normalized.ExpectedRevision is long expectedRevision
+            && expectedRevision != existing.Revision
+        )
+        {
+            throw new MessageRevisionConflictException(existing.Revision);
+        }
+
+        string[] syncTags = MergeSyncTags(existing.SyncTagsJson, normalized.Tags);
+        long sequence = connection.ExecuteScalar<long>(
+            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM messages;",
+            transaction: transaction
+        );
+        connection.Execute(
+            """
+            UPDATE messages
+            SET sequence = @Sequence, content_type = @ContentType, content = @Content,
+                tags_json = @TagsJson, sync_tags_json = @SyncTagsJson,
+                revision = revision + 1, updated_at_unix_ms = @UpdatedAtUnixMs
+            WHERE id = @MessageId;
+            """,
+            new
+            {
+                Sequence = sequence,
+                normalized.ContentType,
+                normalized.Content,
+                TagsJson = JsonSerializer.Serialize(normalized.Tags),
+                SyncTagsJson = JsonSerializer.Serialize(syncTags),
+                UpdatedAtUnixMs = now,
+                MessageId = messageId,
+            },
+            transaction
+        );
+        transaction.Commit();
+        return new MessageEnvelope
+        {
+            Id = existing.Id,
+            Sequence = sequence,
+            ChannelId = existing.ChannelId,
+            ContentType = normalized.ContentType,
+            Content = normalized.Content,
+            Tags = normalized.Tags,
+            CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(existing.CreatedAtUnixMs),
+            Revision = existing.Revision + 1,
+            UpdatedAt = DateTimeOffset.FromUnixTimeMilliseconds(now),
+        };
+    }
+
+    /// <summary>
+    /// 删除消息并留下供订阅端同步的墓碑；重复删除不产生新序列。
+    /// </summary>
+    /// <param name="messageId">稳定消息标识。</param>
+    /// <param name="credentialId">原发送凭据标识；为空时表示管理员操作。</param>
+    /// <returns>目标消息存在且可由调用者删除时为 true。</returns>
+    public bool DeleteMessage(string messageId, string? credentialId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        using var connection = OpenConnection();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        MessageDbRow? existing = connection.QuerySingleOrDefault<MessageDbRow>(
+            """
+            SELECT sequence AS Sequence, id AS Id, channel_id AS ChannelId,
+                   content_type AS ContentType, content AS Content, tags_json AS TagsJson,
+                   sync_tags_json AS SyncTagsJson, credential_id AS CredentialId,
+                   revision AS Revision, updated_at_unix_ms AS UpdatedAtUnixMs,
+                   deleted AS Deleted, created_at_unix_ms AS CreatedAtUnixMs
+            FROM messages
+            WHERE id = @MessageId AND (@CredentialId IS NULL OR credential_id = @CredentialId);
+            """,
+            new { MessageId = messageId, CredentialId = credentialId },
+            transaction
+        );
+        if (existing is null)
+            return false;
+        if (existing.Deleted)
+        {
+            transaction.Commit();
+            return true;
+        }
+
+        long sequence = connection.ExecuteScalar<long>(
+            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM messages;",
+            transaction: transaction
+        );
+        long now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        connection.Execute(
+            """
+            UPDATE messages
+            SET sequence = @Sequence, content_type = @ContentType, content = '',
+                tags_json = '[]', revision = revision + 1,
+                updated_at_unix_ms = @UpdatedAtUnixMs, deleted = 1
+            WHERE id = @MessageId;
+            """,
+            new
+            {
+                Sequence = sequence,
+                ContentType = MessageContentTypes.Markdown,
+                UpdatedAtUnixMs = now,
+                MessageId = messageId,
+            },
+            transaction
+        );
+        transaction.Commit();
+        return true;
+    }
+
+    /// <summary>
+    /// 按倒序序列读取管理页的消息，并可按频道、标签、正文和游标过滤。
+    /// </summary>
+    /// <param name="before">可选的独占序列游标。</param>
+    /// <param name="limit">页大小，范围为 1 至 50。</param>
+    /// <param name="channelId">可选频道筛选。</param>
+    /// <param name="tagId">可选标签筛选。</param>
+    /// <param name="search">可选正文关键字。</param>
+    /// <returns>倒序消息页。</returns>
+    /// <exception cref="MessageValidationException">游标、页大小或关键字不合法时抛出。</exception>
+    public StoredMessagePage GetAdminMessages(
+        long? before,
+        int limit = 50,
+        string? channelId = null,
+        string? tagId = null,
+        string? search = null
+    )
+    {
+        if (before is <= 0 || limit is < 1 or > 50 || search?.Length > 200)
+        {
+            throw new MessageValidationException(
+                "invalid_message_query",
+                "消息查询游标、页大小或关键字不合法。"
+            );
+        }
+
+        string? escapedSearch = string.IsNullOrWhiteSpace(search)
+            ? null
+            : search
+                .Replace("\\", "\\\\", StringComparison.Ordinal)
+                .Replace("%", "\\%", StringComparison.Ordinal)
+                .Replace("_", "\\_", StringComparison.Ordinal);
+        using var connection = OpenConnection();
+        List<MessageDbRow> rows = connection
+            .Query<MessageDbRow>(
+                """
+                SELECT sequence AS Sequence, id AS Id, channel_id AS ChannelId,
+                       content_type AS ContentType, content AS Content, tags_json AS TagsJson,
+                       sync_tags_json AS SyncTagsJson, credential_id AS CredentialId,
+                       revision AS Revision, updated_at_unix_ms AS UpdatedAtUnixMs,
+                       deleted AS Deleted, created_at_unix_ms AS CreatedAtUnixMs
+                FROM messages
+                WHERE (@Before IS NULL OR sequence < @Before)
+                  AND (@ChannelId IS NULL OR channel_id = @ChannelId)
+                  AND (@TagId IS NULL OR EXISTS (
+                      SELECT 1 FROM json_each(sync_tags_json) AS tag WHERE tag.value = @TagId
+                  ))
+                  AND (@Search IS NULL OR content LIKE '%' || @Search || '%' ESCAPE '\')
+                ORDER BY sequence DESC
+                LIMIT @FetchLimit;
+                """,
+                new
+                {
+                    Before = before,
+                    ChannelId = string.IsNullOrWhiteSpace(channelId) ? null : channelId,
+                    TagId = string.IsNullOrWhiteSpace(tagId) ? null : tagId,
+                    Search = escapedSearch,
+                    FetchLimit = limit + 1,
+                }
+            )
+            .AsList();
+        bool hasMore = rows.Count > limit;
+        if (hasMore)
+            rows.RemoveAt(rows.Count - 1);
+        StoredMessageDetails[] messages = rows.Select(row => new StoredMessageDetails(
+                Map(row),
+                row.CredentialId
+            ))
+            .ToArray();
+        return new StoredMessagePage(
+            messages,
+            messages.Length == 0 ? null : messages[^1].Message.Sequence,
+            hasMore
+        );
     }
 
     /// <summary>
@@ -269,13 +522,11 @@ public sealed class MessageStore
         List<MessageDbRow> rows = connection
             .Query<MessageDbRow>(
                 """
-                SELECT sequence AS Sequence,
-                       id AS Id,
-                       channel_id AS ChannelId,
-                       content_type AS ContentType,
-                       content AS Content,
-                       tags_json AS TagsJson,
-                       created_at_unix_ms AS CreatedAtUnixMs
+                SELECT sequence AS Sequence, id AS Id, channel_id AS ChannelId,
+                       content_type AS ContentType, content AS Content, tags_json AS TagsJson,
+                       sync_tags_json AS SyncTagsJson, credential_id AS CredentialId,
+                       revision AS Revision, updated_at_unix_ms AS UpdatedAtUnixMs,
+                       deleted AS Deleted, created_at_unix_ms AS CreatedAtUnixMs
                 FROM messages
                 WHERE (
                     @AllChannels = 1
@@ -289,7 +540,7 @@ public sealed class MessageStore
                     )
                     OR EXISTS (
                         SELECT 1
-                        FROM json_each(messages.tags_json) AS message_tag
+                        FROM json_each(messages.sync_tags_json) AS message_tag
                         WHERE message_tag.value IN (SELECT value FROM json_each(@TagIdsJson))
                     )
                 )
@@ -318,7 +569,7 @@ public sealed class MessageStore
 
         return new MessageSyncBatch
         {
-            Messages = rows.Select(Map).ToArray(),
+            Messages = rows.Select(row => Map(row, IsCurrentScopeVisible(row, scope))).ToArray(),
             NextCursor = latestSequence,
             HasMore = false,
         };
@@ -364,13 +615,11 @@ public sealed class MessageStore
         List<MessageDbRow> rows = connection
             .Query<MessageDbRow>(
                 """
-                SELECT sequence AS Sequence,
-                       id AS Id,
-                       channel_id AS ChannelId,
-                       content_type AS ContentType,
-                       content AS Content,
-                       tags_json AS TagsJson,
-                       created_at_unix_ms AS CreatedAtUnixMs
+                SELECT sequence AS Sequence, id AS Id, channel_id AS ChannelId,
+                       content_type AS ContentType, content AS Content, tags_json AS TagsJson,
+                       sync_tags_json AS SyncTagsJson, credential_id AS CredentialId,
+                       revision AS Revision, updated_at_unix_ms AS UpdatedAtUnixMs,
+                       deleted AS Deleted, created_at_unix_ms AS CreatedAtUnixMs
                 FROM messages
                 WHERE sequence > @AfterSequence
                   AND (
@@ -385,7 +634,7 @@ public sealed class MessageStore
                       )
                       OR EXISTS (
                           SELECT 1
-                          FROM json_each(messages.tags_json) AS message_tag
+                          FROM json_each(messages.sync_tags_json) AS message_tag
                           WHERE message_tag.value IN (SELECT value FROM json_each(@TagIdsJson))
                       )
                   )
@@ -420,7 +669,10 @@ public sealed class MessageStore
             rows.RemoveAt(rows.Count - 1);
         }
 
-        MessageEnvelope[] messages = rows.Select(Map).ToArray();
+        MessageEnvelope[] messages = rows.Select(row =>
+                Map(row, scope is null || IsCurrentScopeVisible(row, scope))
+            )
+            .ToArray();
         long cursor = messages.Length == 0 ? afterSequence : messages[^1].Sequence;
         if (scope is not null && messages.Length == 0)
         {
@@ -456,25 +708,23 @@ public sealed class MessageStore
     /// <param name="transaction">保护幂等检查的事务。</param>
     /// <param name="sequence">已持久化的序列号。</param>
     /// <returns>映射后的消息。</returns>
-    private static MessageEnvelope ReadBySequence(
+    private static MessageEnvelope ReadByMessageId(
         SqliteConnection connection,
         SqliteTransaction transaction,
-        long sequence
+        string messageId
     )
     {
         var row = connection.QuerySingle<MessageDbRow>(
             """
-            SELECT sequence AS Sequence,
-                   id AS Id,
-                   channel_id AS ChannelId,
-                   content_type AS ContentType,
-                   content AS Content,
-                   tags_json AS TagsJson,
-                   created_at_unix_ms AS CreatedAtUnixMs
+            SELECT sequence AS Sequence, id AS Id, channel_id AS ChannelId,
+                   content_type AS ContentType, content AS Content, tags_json AS TagsJson,
+                   sync_tags_json AS SyncTagsJson, credential_id AS CredentialId,
+                   revision AS Revision, updated_at_unix_ms AS UpdatedAtUnixMs,
+                   deleted AS Deleted, created_at_unix_ms AS CreatedAtUnixMs
             FROM messages
-            WHERE sequence = @Sequence;
+            WHERE id = @MessageId;
             """,
-            new { Sequence = sequence },
+            new { MessageId = messageId },
             transaction
         );
         return Map(row);
@@ -485,17 +735,68 @@ public sealed class MessageStore
     /// </summary>
     /// <param name="row">Dapper 返回的数据库行。</param>
     /// <returns>包含解码标签和 UTC 时间的消息信封。</returns>
-    private static MessageEnvelope Map(MessageDbRow row) =>
-        new()
+    private static MessageEnvelope Map(MessageDbRow row, bool currentlyVisible = true)
+    {
+        bool deleted = row.Deleted || !currentlyVisible;
+        return new MessageEnvelope
         {
             Id = row.Id,
             Sequence = row.Sequence,
             ChannelId = row.ChannelId,
-            ContentType = row.ContentType,
-            Content = row.Content,
-            Tags = JsonSerializer.Deserialize<string[]>(row.TagsJson) ?? [],
+            ContentType = deleted ? MessageContentTypes.Markdown : row.ContentType,
+            Content = deleted ? "" : row.Content,
+            Tags = deleted ? [] : JsonSerializer.Deserialize<string[]>(row.TagsJson) ?? [],
             CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(row.CreatedAtUnixMs),
+            Revision = row.Revision,
+            UpdatedAt = row.UpdatedAtUnixMs is long updatedAt
+                ? DateTimeOffset.FromUnixTimeMilliseconds(updatedAt)
+                : null,
+            Deleted = deleted,
         };
+    }
+
+    /// <summary>
+    /// 判断消息的当前标签是否对指定订阅可见。
+    /// </summary>
+    /// <param name="row">数据库消息行。</param>
+    /// <param name="scope">订阅权限范围。</param>
+    /// <returns>当前正文可下发时为 true。</returns>
+    private static bool IsCurrentScopeVisible(MessageDbRow row, CredentialScope scope)
+    {
+        if (scope.AllTags)
+            return true;
+        string[] tags = JsonSerializer.Deserialize<string[]>(row.TagsJson) ?? [];
+        return tags.Length == 0
+            ? scope.TagIds.Contains(MessageLimits.UncategorizedTagId)
+            : tags.Any(scope.TagIds.Contains);
+    }
+
+    /// <summary>
+    /// 将本次和以往的标签合并为增量同步的可见性路由集合。
+    /// </summary>
+    /// <param name="previousJson">此前累积的标签集合。</param>
+    /// <param name="currentTags">本次消息标签。</param>
+    /// <returns>按序号排序的去重标签，含曾经未分类时的标识。</returns>
+    private static string[] MergeSyncTags(string previousJson, IReadOnlyList<string> currentTags)
+    {
+        var tags = new HashSet<string>(
+            JsonSerializer.Deserialize<string[]>(previousJson) ?? [],
+            StringComparer.Ordinal
+        );
+        foreach (string tag in currentTags)
+            tags.Add(tag);
+        if (currentTags.Count == 0)
+            tags.Add(MessageLimits.UncategorizedTagId);
+        return tags.Order(StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary>
+    /// 创建新消息的同步可见性路由集合。
+    /// </summary>
+    /// <param name="tags">新消息标签。</param>
+    /// <returns>路由标签。</returns>
+    private static string[] InitialSyncTags(IReadOnlyList<string> tags) =>
+        tags.Count == 0 ? [MessageLimits.UncategorizedTagId] : tags.ToArray();
 
     /// <summary>
     /// 对所有影响持久化结果的消息字段计算稳定指纹。
@@ -586,6 +887,31 @@ internal sealed class MessageDbRow
     public string TagsJson { get; set; } = "[]";
 
     /// <summary>
+    /// 获取或设置消息历史版本曾用过的路由标签 JSON。
+    /// </summary>
+    public string SyncTagsJson { get; set; } = "[]";
+
+    /// <summary>
+    /// 获取或设置创建消息的发送凭据标识。
+    /// </summary>
+    public string CredentialId { get; set; } = "";
+
+    /// <summary>
+    /// 获取或设置当前修订号。
+    /// </summary>
+    public long Revision { get; set; } = 1;
+
+    /// <summary>
+    /// 获取或设置最近编辑时间的 Unix 毫秒值。
+    /// </summary>
+    public long? UpdatedAtUnixMs { get; set; }
+
+    /// <summary>
+    /// 获取或设置消息是否已删除。
+    /// </summary>
+    public bool Deleted { get; set; }
+
+    /// <summary>
     /// 获取或设置以 Unix 毫秒表示的消息创建时间。
     /// </summary>
     public long CreatedAtUnixMs { get; set; }
@@ -602,12 +928,44 @@ internal sealed class IdempotencyDbRow
     public string RequestHash { get; set; } = "";
 
     /// <summary>
-    /// 获取或设置原始消息序列号。
+    /// 获取或设置原始消息的稳定标识。
     /// </summary>
-    public long MessageSequence { get; set; }
+    public string MessageId { get; set; } = "";
 
     /// <summary>
     /// 获取或设置以 Unix 毫秒表示的过期时间。
     /// </summary>
     public long ExpiresAtUnixMs { get; set; }
+}
+
+/// <summary>
+/// 表示管理页中的消息及其原发送凭据标识。
+/// </summary>
+/// <param name="Message">消息当前状态。</param>
+/// <param name="CredentialId">原发送凭据标识。</param>
+public sealed record StoredMessageDetails(MessageEnvelope Message, string CredentialId);
+
+/// <summary>
+/// 表示按倒序序列读取的管理消息页。
+/// </summary>
+/// <param name="Messages">当前页消息。</param>
+/// <param name="NextBefore">下一页的独占游标。</param>
+/// <param name="HasMore">是否还有下一页。</param>
+public sealed record StoredMessagePage(
+    IReadOnlyList<StoredMessageDetails> Messages,
+    long? NextBefore,
+    bool HasMore
+);
+
+/// <summary>
+/// 表示更新请求中的预期修订号与当前消息版本不符。
+/// </summary>
+/// <param name="currentRevision">数据库中的当前修订号。</param>
+public sealed class MessageRevisionConflictException(long currentRevision)
+    : Exception("消息已被其他请求更新。")
+{
+    /// <summary>
+    /// 获取数据库中的当前修订号。
+    /// </summary>
+    public long CurrentRevision { get; } = currentRevision;
 }

@@ -105,6 +105,112 @@ public sealed class PublisherClientTests
     }
 
     /// <summary>
+    /// 验证更新请求使用认证 PUT、稳定 id 路径和完整请求体，并读取修订消息。
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_SendsRequestAndParsesRevision()
+    {
+        string? body = null;
+        using var client = new PublisherClient(
+            "https://station.example/prefix",
+            "secret",
+            new StubHandler(request =>
+            {
+                Assert.Equal(HttpMethod.Put, request.Method);
+                Assert.Equal(
+                    "https://station.example/prefix/v1/messages/m1",
+                    request.RequestUri!.AbsoluteUri
+                );
+                Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
+                Assert.Equal("secret", request.Headers.Authorization.Parameter);
+                body = request.Content!.ReadAsStringAsync().Result;
+                return Response(
+                    HttpStatusCode.OK,
+                    """{"id":"m1","sequence":8,"channelId":"general","contentType":"card","content":"[]","tags":["ops"],"createdAt":"2025-01-01T00:00:00+00:00","revision":2,"updatedAt":"2025-01-01T00:01:00+00:00","deleted":false}"""
+                );
+            })
+        );
+
+        MessageEnvelope updated = await client.UpdateAsync(
+            "m1",
+            new UpdateMessageRequest
+            {
+                ContentType = MessageContentTypes.Card,
+                Content = "[]",
+                Tags = ["ops"],
+                ExpectedRevision = 1,
+            }
+        );
+
+        Assert.Equal(
+            """{"contentType":"card","content":"[]","tags":["ops"],"expectedRevision":1}""",
+            body
+        );
+        Assert.Equal(
+            ("m1", 8L, 2L, "[]", "ops"),
+            (
+                updated.Id,
+                updated.Sequence,
+                updated.Revision,
+                updated.Content,
+                Assert.Single(updated.Tags)
+            )
+        );
+        Assert.Equal(DateTimeOffset.Parse("2025-01-01T00:01:00+00:00"), updated.UpdatedAt);
+    }
+
+    /// <summary>
+    /// 验证版本冲突响应映射为保留状态码和错误码的发布异常。
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_MapsRevisionConflict()
+    {
+        using var client = new PublisherClient(
+            "https://station.example",
+            "secret",
+            new StubHandler(_ =>
+                Response(
+                    HttpStatusCode.Conflict,
+                    """{"error":"revision_conflict","message":"message changed"}"""
+                )
+            )
+        );
+
+        PublishException exception = await Assert.ThrowsAsync<PublishException>(() =>
+            client.UpdateAsync("m1", new UpdateMessageRequest { Content = "change" })
+        );
+
+        Assert.Equal(
+            (409, "revision_conflict", "message changed"),
+            (exception.StatusCode, exception.Code, exception.Message)
+        );
+    }
+
+    /// <summary>
+    /// 验证删除请求使用认证 DELETE，并将无正文的成功响应映射为正常完成。
+    /// </summary>
+    [Fact]
+    public async Task DeleteAsync_SendsAuthenticatedDelete()
+    {
+        using var client = new PublisherClient(
+            "https://station.example/",
+            "secret",
+            new StubHandler(request =>
+            {
+                Assert.Equal(HttpMethod.Delete, request.Method);
+                Assert.Equal(
+                    "https://station.example/v1/messages/m1",
+                    request.RequestUri!.AbsoluteUri
+                );
+                Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            })
+        );
+
+        await client.DeleteAsync("m1");
+    }
+
+    /// <summary>
     /// 验证只接受 http/https 地址和非空密钥。
     /// </summary>
     /// <param name="address">消息站地址。</param>

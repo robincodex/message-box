@@ -1,0 +1,31 @@
+@baseUrl = http://localhost:5278
+@publisherToken = replace-with-publisher-token
+@messageId = replace-with-message-id
+
+### 发布消息
+POST {{baseUrl}}/v1/messages
+Authorization: Bearer {{publisherToken}}
+Content-Type: application/json
+
+{
+  "channelId": "general",
+  "contentType": "markdown",
+  "content": "消息正文",
+  "tags": []
+}
+
+### 更新消息
+PUT {{baseUrl}}/v1/messages/{{messageId}}
+Authorization: Bearer {{publisherToken}}
+Content-Type: application/json
+
+{
+  "contentType": "markdown",
+  "content": "更新后的正文",
+  "tags": [],
+  "expectedRevision": 1
+}
+
+### 删除消息
+DELETE {{baseUrl}}/v1/messages/{{messageId}}
+Authorization: Bearer {{publisherToken}}
