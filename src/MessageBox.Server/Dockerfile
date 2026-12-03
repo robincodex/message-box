@@ -5,10 +5,13 @@ WORKDIR /src
 
 COPY src/MessageBox.Core/MessageBox.Core.csproj src/MessageBox.Core/
 COPY src/MessageBox.Server/MessageBox.Server.csproj src/MessageBox.Server/
+COPY src/RobinCode.MessageBox.Client/RobinCode.MessageBox.Client.csproj src/RobinCode.MessageBox.Client/
+COPY src/ClientPackages.props src/
 RUN dotnet restore src/MessageBox.Server/MessageBox.Server.csproj -a $TARGETARCH
 
 COPY src/MessageBox.Core/ src/MessageBox.Core/
 COPY src/MessageBox.Server/ src/MessageBox.Server/
+COPY src/RobinCode.MessageBox.Client/ src/RobinCode.MessageBox.Client/
 RUN dotnet publish src/MessageBox.Server/MessageBox.Server.csproj -c Release -a $TARGETARCH --no-restore -o /app \
     && mkdir /data
 
