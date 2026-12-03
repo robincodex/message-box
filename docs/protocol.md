@@ -2,7 +2,8 @@
 
 本文描述消息站对外的 HTTP / WebSocket 接口。所有 JSON 字段使用 camelCase，
 时间为带时区的 ISO 8601（UTC）。消息正文格式见 [message-format.md](message-format.md)。
-可执行的发布、更新和删除请求示例见 [messages.http](messages.http)。
+可执行的发布、更新和删除请求示例见 [messages.http](messages.http)；.NET 程序可直接使用
+[客户端库](client-library.md)。
 
 ## 认证
 

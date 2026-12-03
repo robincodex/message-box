@@ -34,6 +34,20 @@ curl https://消息站地址/v1/messages \
 - 接口：[docs/protocol.md](docs/protocol.md)
 - Markdown 规则与卡片 JSON：[docs/message-format.md](docs/message-format.md)
 
+### .NET 客户端库
+
+.NET 程序可以用 NuGet 包 [`RobinCode.MessageBox.Client`](docs/client-library.md) 发送消息，
+它内置重试，并提供 Markdown 和卡片构建器；需要依赖注入时再安装 `RobinCode.MessageBox.Client.Extensions.DependencyInjection`。
+
+```csharp
+using var client = new MessageBoxClient(new MessageBoxClientOptions
+{
+    StationAddress = new Uri("https://消息站地址"),
+    ApiToken = "<发送令牌>",
+});
+await client.PublishAsync("general", new MarkdownMessageBuilder().Heading("构建完成").Build());
+```
+
 ## 桌面客户端
 
 从 [Releases](https://github.com/robincodex/message-box/releases) 下载 `MessageBox.Desktop-*-win-x64.zip`，
@@ -64,6 +78,7 @@ task server     # 启动开发消息站 http://localhost:5278/admin
 task desktop    # 启动桌面客户端，用打印的链接添加订阅
 task send       # 每 5 秒发送一轮示例消息
 task previewer  # 启动预览器
+task pack       # 打包客户端库到 artifacts\nuget
 task verify     # 格式检查 + 构建 + 测试，提交前执行
 ```
 
@@ -73,3 +88,4 @@ task verify     # 格式检查 + 构建 + 测试，提交前执行
 **发版**：修改 Server、Desktop、Previewer 的 csproj 中的 `<Version>` 并推送到 master，
 GitHub Actions 会创建对应的 `server-v*`、`desktop-v*`、`previewer-v*` Release 并上传 Windows 产物，
 消息站同时推送 Docker 镜像到 GHCR；该版本已发布过则跳过。
+修改 `src/ClientPackages.props` 的 `<Version>` 则发布客户端库到 nuget.org 并创建 `client-v*` Release。
