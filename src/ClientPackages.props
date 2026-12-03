@@ -1,7 +1,7 @@
 <Project>
   <!-- 两个客户端 NuGet 包共用的版本号与打包元数据；修改 Version 并推送到 master 即发布 -->
   <PropertyGroup>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
