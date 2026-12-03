@@ -84,12 +84,25 @@ internal sealed class DesktopState : IAsyncDisposable
     /// <param name="settings">新的偏好。</param>
     public void SaveSettings(ClientSettings settings)
     {
+        settings = settings with
+        {
+            TrayHintShown = settings.TrayHintShown || Settings.TrayHintShown,
+        };
         Store.SaveSettings(settings);
         StartupRegistration.Apply(settings.LaunchAtStartup);
         bool retentionChanged = settings.RetentionDays != Settings.RetentionDays;
         Settings = settings;
         if (retentionChanged && Store.DeleteExpired(settings.RetentionDays) != 0)
             Changed?.Invoke(false, true);
+    }
+
+    /// <summary>
+    /// 记录已经提示过“仍在托盘中运行”，之后包括重启在内都不再提示。
+    /// </summary>
+    public void MarkTrayHintShown()
+    {
+        Settings = Settings with { TrayHintShown = true };
+        Store.SaveSettings(Settings);
     }
 
     /// <summary>

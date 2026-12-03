@@ -61,6 +61,11 @@ public sealed record ClientSettings
     public int RetentionDays { get; init; } = 90;
 
     /// <summary>
+    /// 获取是否已经提示过“仍在托盘中运行”；只提示一次，重启后也不再提示。
+    /// </summary>
+    public bool TrayHintShown { get; init; }
+
+    /// <summary>
     /// 校验所有取值都在支持范围内，避免损坏的配置影响启动。
     /// </summary>
     /// <exception cref="ArgumentException">任一取值不受支持。</exception>

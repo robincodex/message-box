@@ -234,11 +234,6 @@ internal sealed class MainWindow : Window
 #endif
 
     /// <summary>
-    /// 标识本次运行是否已经提示过“仍在托盘运行”。
-    /// </summary>
-    private bool _trayHintShown;
-
-    /// <summary>
     /// 获取最近一条系统通知，点击通知时据此定位。
     /// </summary>
     private DesktopNotification? _lastNotification;
@@ -290,13 +285,20 @@ internal sealed class MainWindow : Window
                 return;
             args.Cancel = true;
             Hide();
-            if (!_trayHintShown)
+            if (!_state.Settings.TrayHintShown)
             {
-                _trayHintShown = true;
                 _tray.ShowNotification(
                     L.T("消息盒子", "Message Box"),
                     L.T("仍在托盘中运行", "Still running in the tray")
                 );
+                try
+                {
+                    _state.MarkTrayHintShown();
+                }
+                catch (Microsoft.Data.Sqlite.SqliteException)
+                {
+                    // 保存失败只会让下次关闭时再提示一次，不影响隐藏到托盘。
+                }
             }
         });
         this.OnClosed(() =>
