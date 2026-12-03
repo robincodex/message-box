@@ -33,6 +33,7 @@ jobs:
     needs: version
     if: needs.version.outputs.released == 'false'
     runs-on: ubuntu-latest
+    environment: nuget
     env:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
