@@ -42,6 +42,14 @@ public sealed record SubscriptionInfo
     /// 获取当前范围是否包含无标签消息。
     /// </summary>
     public bool IncludesUncategorized { get; init; }
+
+    /// <summary>
+    /// 枚举该频道已分配且订阅可见的普通标签。
+    /// </summary>
+    /// <param name="channel">订阅目录中的频道。</param>
+    /// <returns>频道可选标签，不包含单独授权的“未分类”。</returns>
+    public IEnumerable<TagDefinition> GetChannelTags(SubscriptionChannel channel) =>
+        Tags.Where(tag => channel.Tags.Contains(tag.Id, StringComparer.Ordinal));
 }
 
 /// <summary>

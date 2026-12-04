@@ -23,7 +23,6 @@ public sealed class ClientStore : IImageCache
             name TEXT NOT NULL, base_address TEXT NOT NULL, protected_token TEXT NOT NULL,
             info_json TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0,
             initialized INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0,
-            notify_enabled INTEGER NOT NULL DEFAULT 0, notify_tags TEXT NOT NULL DEFAULT '[]',
             UNIQUE (station_id, credential_id)
         );
         CREATE TABLE IF NOT EXISTS client_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -90,20 +89,51 @@ public sealed class ClientStore : IImageCache
         using SqliteCommand command = connection.CreateCommand();
         command.CommandText = Schema;
         command.ExecuteNonQuery();
-        // 旧版本数据库缺少通知列时补齐，默认关闭通知。
+        MigrateChannelNotifications(connection);
+    }
+
+    /// <summary>
+    /// 首次创建频道通知表时，将旧订阅的设置复制到当时已知的频道；后续新频道不继承。
+    /// </summary>
+    /// <param name="connection">已打开的客户端数据库连接。</param>
+    private static void MigrateChannelNotifications(SqliteConnection connection)
+    {
+        using var transaction = connection.BeginTransaction(deferred: false);
         if (
             connection.QuerySingle<long>(
-                "SELECT count(*) FROM pragma_table_info('client_subscriptions') WHERE name = 'notify_enabled';"
-            ) == 0
+                "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'client_channel_notifications';",
+                transaction: transaction
+            ) != 0
         )
-        {
+            return;
+
+        connection.Execute(
+            """
+            CREATE TABLE client_channel_notifications (
+                subscription_id TEXT NOT NULL, channel_id TEXT NOT NULL,
+                enabled INTEGER NOT NULL, tags TEXT NOT NULL,
+                PRIMARY KEY (subscription_id, channel_id),
+                FOREIGN KEY (subscription_id) REFERENCES client_subscriptions(id) ON DELETE CASCADE
+            );
+            """,
+            transaction: transaction
+        );
+        if (
+            connection.QuerySingle<long>(
+                "SELECT count(*) FROM pragma_table_info('client_subscriptions') WHERE name IN ('notify_enabled', 'notify_tags');",
+                transaction: transaction
+            ) == 2
+        )
             connection.Execute(
                 """
-                ALTER TABLE client_subscriptions ADD COLUMN notify_enabled INTEGER NOT NULL DEFAULT 0;
-                ALTER TABLE client_subscriptions ADD COLUMN notify_tags TEXT NOT NULL DEFAULT '[]';
-                """
+                INSERT INTO client_channel_notifications (subscription_id, channel_id, enabled, tags)
+                SELECT s.id, json_extract(channel.value, '$.id'), s.notify_enabled, s.notify_tags
+                FROM client_subscriptions AS s, json_each(s.info_json, '$.channels') AS channel
+                WHERE s.notify_enabled <> 0 OR s.notify_tags <> '[]';
+                """,
+                transaction: transaction
             );
-        }
+        transaction.Commit();
     }
 
     /// <summary>
@@ -145,47 +175,91 @@ public sealed class ClientStore : IImageCache
     }
 
     /// <summary>
-    /// 修改订阅的系统通知设置，立即对后续消息生效。
+    /// 读取指定订阅已保存的频道通知设置；没有记录的频道默认关闭。
     /// </summary>
-    /// <param name="id">本地订阅标识。</param>
-    /// <param name="enabled">是否开启系统通知。</param>
-    /// <param name="tags">通知标签，只能是订阅授权标签或未分类。</param>
-    public void UpdateNotification(string id, bool enabled, IEnumerable<string> tags)
+    /// <param name="subscriptionId">本地订阅标识。</param>
+    /// <returns>按频道标识索引的通知设置。</returns>
+    public IReadOnlyDictionary<string, ChannelNotificationSettings> GetChannelNotifications(
+        string subscriptionId
+    )
     {
-        LocalSubscription subscription = GetSubscriptions().SingleOrDefault(item => item.Id == id)
-            ?? throw new InvalidOperationException("订阅不存在。");
-        string tagsJson = NotificationTagsJson(subscription.Info, tags);
         using var connection = Open();
-        connection.Execute(
-            "UPDATE client_subscriptions SET notify_enabled = @Enabled, notify_tags = @Tags WHERE id = @Id;",
-            new
-            {
-                Id = id,
-                Enabled = enabled,
-                Tags = tagsJson,
-            }
-        );
+        return connection
+            .Query<ChannelNotificationRow>(
+                """
+                SELECT channel_id AS ChannelId, enabled AS Enabled, tags AS TagsJson
+                FROM client_channel_notifications WHERE subscription_id = @SubscriptionId;
+                """,
+                new { SubscriptionId = subscriptionId }
+            )
+            .ToDictionary(
+                row => row.ChannelId,
+                row => new ChannelNotificationSettings(
+                    row.Enabled,
+                    new HashSet<string>(
+                        JsonSerializer.Deserialize(
+                            row.TagsJson,
+                            ClientJsonContext.Default.StringArray
+                        ) ?? throw new JsonException("本地通知标签为空。"),
+                        StringComparer.Ordinal
+                    )
+                ),
+                StringComparer.Ordinal
+            );
     }
 
     /// <summary>
-    /// 校验通知标签属于订阅范围，并序列化为去重后的 JSON 数组。
+    /// 修改指定频道的系统通知设置，立即对后续消息生效。
     /// </summary>
-    /// <param name="info">订阅授权目录。</param>
-    /// <param name="tags">待保存的通知标签。</param>
-    /// <returns>JSON 数组。</returns>
-    private static string NotificationTagsJson(SubscriptionInfo info, IEnumerable<string> tags)
+    /// <param name="subscriptionId">本地订阅标识。</param>
+    /// <param name="channelId">目标频道标识。</param>
+    /// <param name="enabled">是否开启系统通知。</param>
+    /// <param name="tags">通知标签，只能是该频道的授权标签或已授权的未分类。</param>
+    public void UpdateChannelNotification(
+        string subscriptionId,
+        string channelId,
+        bool enabled,
+        IEnumerable<string> tags
+    )
     {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        string infoJson = connection.QuerySingleOrDefault<string>(
+            "SELECT info_json FROM client_subscriptions WHERE id = @SubscriptionId;",
+            new { SubscriptionId = subscriptionId },
+            transaction
+        ) ?? throw new InvalidOperationException("订阅不存在。");
+        SubscriptionInfo info = LocalSubscription.ParseInfo(infoJson);
+        SubscriptionChannel channel = info.Channels.FirstOrDefault(item => item.Id == channelId)
+            ?? throw new ArgumentException("频道不在订阅范围内。", nameof(channelId));
+        var allowed = info.GetChannelTags(channel)
+            .Select(tag => tag.Id)
+            .ToHashSet(StringComparer.Ordinal);
+        if (info.IncludesUncategorized)
+            allowed.Add(MessageLimits.UncategorizedTagId);
         string[] values = tags.Distinct(StringComparer.Ordinal).ToArray();
         foreach (string tag in values)
         {
-            bool allowed =
-                tag == MessageLimits.UncategorizedTagId
-                    ? info.IncludesUncategorized
-                    : info.Tags.Any(item => item.Id == tag);
-            if (!allowed)
-                throw new ArgumentException($"通知标签不在订阅范围内：{tag}", nameof(tags));
+            if (!allowed.Contains(tag))
+                throw new ArgumentException($"通知标签不在频道授权范围内：{tag}", nameof(tags));
         }
-        return JsonSerializer.Serialize(values, ClientJsonContext.Default.StringArray);
+        string tagsJson = JsonSerializer.Serialize(values, ClientJsonContext.Default.StringArray);
+        connection.Execute(
+            """
+            INSERT INTO client_channel_notifications (subscription_id, channel_id, enabled, tags)
+            VALUES (@SubscriptionId, @ChannelId, @Enabled, @Tags)
+            ON CONFLICT (subscription_id, channel_id) DO UPDATE SET enabled = excluded.enabled, tags = excluded.tags;
+            """,
+            new
+            {
+                SubscriptionId = subscriptionId,
+                ChannelId = channelId,
+                Enabled = enabled,
+                Tags = tagsJson,
+            },
+            transaction
+        );
+        transaction.Commit();
     }
 
     /// <summary>
@@ -200,8 +274,7 @@ public sealed class ClientStore : IImageCache
                 """
                 SELECT id AS Id, station_id AS StationId, credential_id AS CredentialId, name AS Name,
                     base_address AS BaseAddress, protected_token AS ProtectedToken, info_json AS InfoJson,
-                    cursor AS Cursor, initialized AS IsInitialized, revoked AS IsRevoked,
-                    notify_enabled AS NotifyEnabled, notify_tags AS NotifyTagsJson
+                    cursor AS Cursor, initialized AS IsInitialized, revoked AS IsRevoked
                 FROM client_subscriptions ORDER BY name, id;
                 """
             )
@@ -215,16 +288,12 @@ public sealed class ClientStore : IImageCache
     /// <param name="info">经过服务端认证取得的预览。</param>
     /// <param name="name">用户确认的本地名称。</param>
     /// <param name="protectedToken">平台加密后的令牌。</param>
-    /// <param name="notify">是否开启系统通知，默认关闭。</param>
-    /// <param name="notifyTags">通知标签，只能是订阅授权标签或未分类。</param>
     /// <returns>新建的本地标识。</returns>
     public string AddSubscription(
         SubscriptionLink link,
         SubscriptionInfo info,
         string name,
-        string protectedToken,
-        bool notify = false,
-        IEnumerable<string>? notifyTags = null
+        string protectedToken
     )
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(info.StationId);
@@ -235,8 +304,6 @@ public sealed class ClientStore : IImageCache
         {
             throw new ArgumentException("订阅名称不能超过 120 个字符。", nameof(name));
         }
-        string notifyTagsJson = NotificationTagsJson(info, notifyTags ?? []);
-
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         if (
@@ -258,8 +325,8 @@ public sealed class ClientStore : IImageCache
         );
         connection.Execute(
             """
-            INSERT INTO client_subscriptions (id, station_id, credential_id, name, base_address, protected_token, info_json, notify_enabled, notify_tags)
-            VALUES (@Id, @StationId, @CredentialId, @Name, @BaseAddress, @ProtectedToken, @InfoJson, @Notify, @NotifyTags);
+            INSERT INTO client_subscriptions (id, station_id, credential_id, name, base_address, protected_token, info_json)
+            VALUES (@Id, @StationId, @CredentialId, @Name, @BaseAddress, @ProtectedToken, @InfoJson);
             """,
             new
             {
@@ -270,8 +337,6 @@ public sealed class ClientStore : IImageCache
                 BaseAddress = link.BaseUri.AbsoluteUri,
                 ProtectedToken = protectedToken,
                 InfoJson = infoJson,
-                Notify = notify,
-                NotifyTags = notifyTagsJson,
             },
             transaction
         );
@@ -810,6 +875,27 @@ public sealed class ClientStore : IImageCache
         connection.Open();
         return connection;
     }
+}
+
+/// <summary>
+/// 为 Dapper AOT 提供频道通知设置的行映射。
+/// </summary>
+internal sealed class ChannelNotificationRow
+{
+    /// <summary>
+    /// 获取或设置频道标识。
+    /// </summary>
+    public string ChannelId { get; set; } = "";
+
+    /// <summary>
+    /// 获取或设置通知开关。
+    /// </summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>
+    /// 获取或设置通知标签的 JSON 数组。
+    /// </summary>
+    public string TagsJson { get; set; } = "[]";
 }
 
 /// <summary>

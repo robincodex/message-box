@@ -109,13 +109,18 @@ internal sealed class DesktopState : IAsyncDisposable
     }
 
     /// <summary>
-    /// 修改订阅的系统通知设置，后续到达的消息立即按新设置判断。
+    /// 修改频道的系统通知设置，后续到达的消息立即按新设置判断。
     /// </summary>
     /// <param name="id">本地订阅标识。</param>
+    /// <param name="channelId">目标频道标识。</param>
     /// <param name="enabled">是否开启系统通知。</param>
     /// <param name="tags">通知标签。</param>
-    public void UpdateNotification(string id, bool enabled, IEnumerable<string> tags) =>
-        Store.UpdateNotification(id, enabled, tags);
+    public void UpdateNotification(
+        string id,
+        string channelId,
+        bool enabled,
+        IEnumerable<string> tags
+    ) => Store.UpdateChannelNotification(id, channelId, enabled, tags);
 
     /// <summary>
     /// 在窗口加载后捕获上下文，并恢复所有尚未失效的订阅。
@@ -167,15 +172,7 @@ internal sealed class DesktopState : IAsyncDisposable
     /// <param name="link">已认证的消息站连接。</param>
     /// <param name="info">服务端返回的预览。</param>
     /// <param name="name">用户确认的订阅名称。</param>
-    /// <param name="notify">是否开启系统通知。</param>
-    /// <param name="notifyTags">通知标签。</param>
-    public void Add(
-        SubscriptionLink link,
-        SubscriptionInfo info,
-        string name,
-        bool notify,
-        IEnumerable<string> notifyTags
-    )
+    public void Add(SubscriptionLink link, SubscriptionInfo info, string name)
     {
         byte[] tokenBytes = Encoding.UTF8.GetBytes(link.Token);
         byte[] protectedToken;
@@ -191,14 +188,7 @@ internal sealed class DesktopState : IAsyncDisposable
         {
             CryptographicOperations.ZeroMemory(tokenBytes);
         }
-        Store.AddSubscription(
-            link,
-            info,
-            name,
-            Convert.ToBase64String(protectedToken),
-            notify,
-            notifyTags
-        );
+        Store.AddSubscription(link, info, name, Convert.ToBase64String(protectedToken));
         Start();
         Changed?.Invoke(true, true);
     }
@@ -256,7 +246,7 @@ internal sealed class DesktopState : IAsyncDisposable
                         Store.ApplyBatch(id, batch);
                         // 首次同步的历史消息不通知；补发消息只计数，结束后合并为一条汇总。
                         if (!initial)
-                            missed += TakeNotifiable(id, batch.Messages).Count;
+                            missed += TakeNotifiable(subscription, batch.Messages).Count;
                         cursor = Math.Max(cursor, batch.NextCursor);
                         initial = false;
                         Update(id, L.T("同步中", "Syncing"), false, batch.Messages.Count != 0);
@@ -283,16 +273,25 @@ internal sealed class DesktopState : IAsyncDisposable
                     {
                         Store.ApplyBatch(id, pushed);
                         bool directoryChanged = pushed.Messages.Any(message =>
-                            !info.Channels.Any(channel => channel.Id == message.ChannelId)
-                            || message.Tags.Any(tag => !info.Tags.Any(item => item.Id == tag))
-                        );
+                        {
+                            SubscriptionChannel? channel = info.Channels.FirstOrDefault(item =>
+                                item.Id == message.ChannelId
+                            );
+                            return channel is null
+                                || message.Tags.Any(tag =>
+                                    !info.Tags.Any(item => item.Id == tag)
+                                    || (message.Revision == 1 && !channel.Tags.Contains(tag))
+                                );
+                        });
                         if (directoryChanged)
                         {
                             info = await client.GetInfoAsync(cancellation);
                             Store.UpdateInfo(id, info);
                             await RefreshLogoAsync(client, info, cancellation);
                         }
-                        foreach (MessageEnvelope message in TakeNotifiable(id, pushed.Messages))
+                        foreach (
+                            MessageEnvelope message in TakeNotifiable(subscription, pushed.Messages)
+                        )
                         {
                             string channel = info.Channels.FirstOrDefault(item =>
                                 item.Id == message.ChannelId
@@ -385,24 +384,24 @@ internal sealed class DesktopState : IAsyncDisposable
     }
 
     /// <summary>
-    /// 按订阅当前的通知设置筛选消息，并登记为已通知；同一条消息只会被登记一次。
+    /// 按该订阅各频道当前的通知设置筛选消息，并登记为已通知；同一条消息只会被登记一次。
     /// </summary>
-    /// <param name="id">本地订阅标识。</param>
+    /// <param name="subscription">消息所属订阅。</param>
     /// <param name="messages">刚提交的消息。</param>
     /// <returns>需要提醒的消息。</returns>
-    private List<MessageEnvelope> TakeNotifiable(string id, IReadOnlyList<MessageEnvelope> messages)
+    private List<MessageEnvelope> TakeNotifiable(
+        LocalSubscription subscription,
+        IReadOnlyList<MessageEnvelope> messages
+    )
     {
         if (messages.Count == 0)
             return [];
-        LocalSubscription subscription = Store.GetSubscriptions().Single(item => item.Id == id);
-        if (!subscription.NotifyEnabled)
+        var channels = Store.GetChannelNotifications(subscription.Id);
+        if (channels.Count == 0)
             return [];
-        IReadOnlySet<string> tags = subscription.NotifyTags;
         return messages
             .Where(message =>
-                !message.Deleted
-                && message.Revision == 1
-                && NotificationRules.Matches(message, tags)
+                NotificationRules.Matches(message, channels)
                 && _notified.TryMark(subscription.StationId, message.Id)
             )
             .ToList();

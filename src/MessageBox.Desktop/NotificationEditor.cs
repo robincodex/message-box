@@ -1,5 +1,6 @@
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
+using MessageBox.Core.Client;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Validation;
 using MessageBox.Rendering;
@@ -8,7 +9,7 @@ using RobinCode.MessageBox.Client;
 namespace MessageBox.Desktop;
 
 /// <summary>
-/// 编辑订阅的系统通知开关与通知标签，供添加订阅和通知设置对话框复用。
+/// 编辑一个频道的系统通知开关与通知标签。
 /// </summary>
 internal sealed class NotificationEditor
 {
@@ -51,28 +52,38 @@ internal sealed class NotificationEditor
                     .BindIsChecked(Enabled),
                 new TextBlock()
                     .Text(
-                        L.T("仅通知以下标签的实时消息：", "Notify live messages with these tags:")
+                        L.T(
+                            "仅通知此频道中匹配以下标签的新消息：",
+                            "Notify for new messages in this channel with these tags:"
+                        )
                     )
+                    .TextWrapping(TextWrapping.Wrap)
                     .ThemedFontSize(ThemeFontSize.Small),
                 _tagPanel.Bind(UIElement.IsEnabledProperty, Enabled, (bool value) => value)
             );
     }
 
     /// <summary>
-    /// 按订阅目录重建标签选项：订阅标签加“未分类”（若订阅包含）。
+    /// 按频道目录重建标签选项：频道授权标签加“未分类”（若订阅包含）。
     /// </summary>
     /// <param name="info">订阅授权目录。</param>
-    /// <param name="enabled">是否开启通知。</param>
-    /// <param name="tags">已选择的标签；为空时默认全选。</param>
-    public void Load(SubscriptionInfo info, bool enabled, IReadOnlySet<string>? tags)
+    /// <param name="channel">正在编辑通知的频道。</param>
+    /// <param name="settings">频道的已保存设置；为空时通知关闭且默认全选标签。</param>
+    public void Load(
+        SubscriptionInfo info,
+        SubscriptionChannel channel,
+        ChannelNotificationSettings? settings
+    )
     {
-        var options = info.Tags.Select(tag => (tag.Id, tag.Name)).ToList();
+        var options = info.GetChannelTags(channel).Select(tag => (tag.Id, tag.Name)).ToList();
         if (info.IncludesUncategorized)
             options.Add((MessageLimits.UncategorizedTagId, L.T("未分类", "Uncategorized")));
-        Enabled.Value = enabled;
+        Enabled.Value = settings?.Enabled ?? false;
         _tags.Clear();
         _tags.UnionWith(
-            options.Select(option => option.Id).Where(id => tags is null || tags.Contains(id))
+            options
+                .Select(option => option.Id)
+                .Where(id => settings is null || settings.Tags.Contains(id))
         );
         _tagPanel.Clear();
         foreach ((string id, string name) in options)

@@ -80,8 +80,8 @@ dotnet publish src\MessageBox.Desktop\MessageBox.Desktop.csproj -c Release -r wi
 - **AOT 与 Dapper**：MewUI 绑定生成器与 Dapper.AOT 拦截器冲突（CS1729）。所有 Dapper 查询放在 Core；
   引用 Dapper.AOT 的 MewUI 项目加 `ExcludeAssets="analyzers"`；映射 DTO 必须是程序集级 `internal`，
   嵌套私有类型会退回反射并在 AOT 下抛 `PlatformNotSupportedException`。
-- **重绘**：保留模式只重绘脏区。根容器用 `ThemedSurface`；元素显隐变化后若出现“显示不完整、悬停才恢复”，
-  调用 `InvalidateVisual()` 并 `Post` 到下一轮再调用一次（见 `MainWindow.SetSubscriptionSelected`）。
+- **重绘**：保留模式只重绘脏区。根容器用 `ThemedSurface`；按钮切换显隐后若只显示一部分，
+  把显隐绑定放在包住按钮的 `Grid` 上，不要反复请求窗口重绘（见 `MainWindow` 的通知、回到最新消息按钮）。
 - **主题**：颜色用 `.WithTheme((theme, el) => ...)` 取 Palette，不写死；`DockPanel` 等不能设背景，需外包 `Border`。
 - **字体**：字号用 `ThemedFontSize(...)`；运行时改字体/字号由 `ThemeFonts.Apply`（`UnsafeAccessor`）完成。
 - **面板**：`Panel.Children` 只读，动态内容用 `panel.Clear()` / `panel.Add()`。`OnBuild` 可能重复执行，

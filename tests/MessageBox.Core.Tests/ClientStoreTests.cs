@@ -534,50 +534,97 @@ public sealed class ClientStoreTests
     }
 
     /// <summary>
-    /// 验证通知默认关闭，添加时与之后修改的通知标签都会持久化，越权标签被拒绝。
+    /// 验证同一订阅的频道可独立开启通知、保存标签，并拒绝频道范围外的设置。
     /// </summary>
     [Fact]
-    public void Notification_PersistsAndRejectsTagsOutsideScope()
+    public void ChannelNotification_PersistsIndependentlyAndRejectsOutOfScopeSettings()
     {
         using var fixture = new StoreFixture();
         var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
         SubscriptionInfo info = Info("first") with
         {
-            Tags = [new() { Id = "build", Name = "Build" }],
+            Channels =
+            [
+                new() { Id = "general", Tags = ["build"] },
+                new() { Id = "alerts", Tags = ["build", "deploy"] },
+                new() { Id = "silent", Tags = ["build"] },
+            ],
+            Tags = [new() { Id = "build" }, new() { Id = "deploy" }],
             IncludesUncategorized = true,
         };
-        string quiet = store.AddSubscription(Link, Info("quiet"), "Quiet", "encrypted");
-        string id = store.AddSubscription(Link, info, "First", "encrypted", true, ["build"]);
+        string quiet = store.AddSubscription(
+            Link,
+            info with
+            {
+                Id = "quiet",
+                IncludesUncategorized = false,
+            },
+            "Quiet",
+            "encrypted"
+        );
+        string id = store.AddSubscription(Link, info, "First", "encrypted");
 
-        LocalSubscription defaults = store.GetSubscriptions().Single(item => item.Id == quiet);
-        Assert.False(defaults.NotifyEnabled);
-        Assert.Empty(defaults.NotifyTags);
-        LocalSubscription added = store.GetSubscriptions().Single(item => item.Id == id);
-        Assert.True(added.NotifyEnabled);
-        Assert.Equal(new[] { "build" }, added.NotifyTags);
+        Assert.Empty(store.GetChannelNotifications(id));
+        store.UpdateChannelNotification(id, "general", true, ["build", "build"]);
+        store.UpdateChannelNotification(
+            id,
+            "alerts",
+            true,
+            ["deploy", MessageLimits.UncategorizedTagId]
+        );
 
-        store.UpdateNotification(id, false, [MessageLimits.UncategorizedTagId, "build"]);
-        LocalSubscription updated = store.GetSubscriptions().Single(item => item.Id == id);
-        Assert.False(updated.NotifyEnabled);
-        Assert.Equal(
-            new[] { "build", MessageLimits.UncategorizedTagId },
-            updated.NotifyTags.Order(StringComparer.Ordinal)
-        );
-        Assert.Throws<ArgumentException>(() => store.UpdateNotification(id, true, ["secret"]));
         Assert.Throws<ArgumentException>(() =>
-            store.UpdateNotification(quiet, true, [MessageLimits.UncategorizedTagId])
+            store.UpdateChannelNotification(id, "general", false, ["deploy"])
         );
         Assert.Throws<ArgumentException>(() =>
-            store.AddSubscription(Link, Info("other"), "Other", "encrypted", true, ["build"])
+            store.UpdateChannelNotification(id, "missing", true, ["build"])
         );
-        Assert.False(store.GetSubscriptions().Single(item => item.Id == id).NotifyEnabled);
+        Assert.Throws<ArgumentException>(() =>
+            store.UpdateChannelNotification(
+                quiet,
+                "general",
+                true,
+                [MessageLimits.UncategorizedTagId]
+            )
+        );
+        store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        Assert.Empty(store.GetChannelNotifications(quiet));
+        var rules = store.GetChannelNotifications(id);
+        Assert.Equal(["alerts", "general"], rules.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["build"], rules["general"].Tags);
+        Assert.True(NotificationRules.Matches(Message("a", 1, "general", "build"), rules));
+        Assert.False(NotificationRules.Matches(Message("b", 2, "alerts", "build"), rules));
+        Assert.True(NotificationRules.Matches(Message("c", 3, "alerts", "deploy"), rules));
+        Assert.True(NotificationRules.Matches(Message("d", 4, "alerts"), rules));
+        Assert.False(NotificationRules.Matches(Message("e", 5, "silent", "build"), rules));
+
+        store.UpdateChannelNotification(id, "general", false, ["build"]);
+        rules = store.GetChannelNotifications(id);
+        Assert.False(NotificationRules.Matches(Message("f", 6, "general", "build"), rules));
+        Assert.Equal(["build"], rules["general"].Tags);
+        Assert.True(NotificationRules.Matches(Message("g", 7, "alerts", "deploy"), rules));
+        Assert.False(
+            NotificationRules.Matches(Copy(Message("g", 8, "alerts", "deploy"), revision: 2), rules)
+        );
+        Assert.False(
+            NotificationRules.Matches(
+                Copy(Message("h", 9, "alerts", "deploy"), deleted: true),
+                rules
+            )
+        );
+
+        Assert.True(store.DeleteSubscription(id));
+        Assert.Empty(store.GetChannelNotifications(id));
     }
 
     /// <summary>
-    /// 验证旧版本缺少通知列的数据库打开后补齐列，原订阅保留且通知默认关闭。
+    /// 验证旧订阅的通知设置只复制到升级时已有的频道，不覆盖后续修改或新频道。
     /// </summary>
-    [Fact]
-    public void Open_MigratesDatabaseWithoutNotificationColumns()
+    /// <param name="legacyNotifications">旧版本是否支持订阅级通知。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_MigratesLegacyRulesOnlyToExistingChannels(bool legacyNotifications)
     {
         using var fixture = new StoreFixture();
         using (
@@ -601,18 +648,59 @@ public sealed class ClientStoreTests
                     UNIQUE (station_id, credential_id)
                 );
                 INSERT INTO client_subscriptions (id, station_id, credential_id, name, base_address, protected_token, info_json)
-                VALUES ('legacy', 'station', 'first', 'Legacy', 'https://station.example/', 'encrypted', '{"stationId":"station","id":"first","name":"Station"}');
+                VALUES ('legacy', 'station', 'first', 'Legacy', 'https://station.example/', 'encrypted',
+                    '{"stationId":"station","id":"first","name":"Station","logoSha1":"","channels":[{"id":"general","name":"General","tags":[]},{"id":"alerts","name":"Alerts","tags":[]}],"tags":[],"includesUncategorized":true}');
                 """;
             command.ExecuteNonQuery();
+            if (legacyNotifications)
+            {
+                command.CommandText = """
+                    ALTER TABLE client_subscriptions ADD COLUMN notify_enabled INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE client_subscriptions ADD COLUMN notify_tags TEXT NOT NULL DEFAULT '[]';
+                    UPDATE client_subscriptions SET notify_enabled = 1, notify_tags = json_array($tag);
+                    """;
+                command.Parameters.AddWithValue("$tag", MessageLimits.UncategorizedTagId);
+                command.ExecuteNonQuery();
+            }
         }
 
         var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
         LocalSubscription legacy = Assert.Single(store.GetSubscriptions());
         Assert.Equal("legacy", legacy.Id);
-        Assert.False(legacy.NotifyEnabled);
-        Assert.Empty(legacy.NotifyTags);
-        store.UpdateNotification("legacy", true, []);
-        Assert.True(Assert.Single(store.GetSubscriptions()).NotifyEnabled);
+        var rules = store.GetChannelNotifications(legacy.Id);
+        if (legacyNotifications)
+            Assert.Equal(["alerts", "general"], rules.Keys.Order(StringComparer.Ordinal));
+        else
+            Assert.Empty(rules);
+        Assert.Equal(
+            legacyNotifications,
+            NotificationRules.Matches(Message("a", 1, "general"), rules)
+        );
+        Assert.Equal(
+            legacyNotifications,
+            NotificationRules.Matches(Message("b", 2, "alerts"), rules)
+        );
+        Assert.False(NotificationRules.Matches(Message("c", 3, "general", "build"), rules));
+
+        store.UpdateChannelNotification(legacy.Id, "general", false, []);
+        SubscriptionInfo original = legacy.Info;
+        store.UpdateInfo(
+            legacy.Id,
+            original with
+            {
+                Channels = [.. original.Channels, new() { Id = "new" }],
+            }
+        );
+        rules = new ClientStore(fixture.DatabasePath, fixture.Clock).GetChannelNotifications(
+            legacy.Id
+        );
+        Assert.False(rules["general"].Enabled);
+        Assert.Empty(rules["general"].Tags);
+        Assert.Equal(
+            legacyNotifications,
+            NotificationRules.Matches(Message("d", 4, "alerts"), rules)
+        );
+        Assert.False(rules.ContainsKey("new"));
     }
 
     /// <summary>
@@ -621,16 +709,19 @@ public sealed class ClientStoreTests
     [Fact]
     public void NotificationRules_MatchTagsAndUncategorized()
     {
-        var tags = new HashSet<string> { "build" };
-        var withUncategorized = new HashSet<string> { MessageLimits.UncategorizedTagId };
+        var channels = new Dictionary<string, ChannelNotificationSettings>
+        {
+            ["general"] = new(true, new HashSet<string> { "build" }),
+            ["alerts"] = new(true, new HashSet<string> { MessageLimits.UncategorizedTagId }),
+        };
 
-        Assert.True(NotificationRules.Matches(Message("a", 1, "general", "deploy", "build"), tags));
-        Assert.False(NotificationRules.Matches(Message("b", 2, "general", "deploy"), tags));
-        Assert.False(NotificationRules.Matches(Message("c", 3), tags));
-        Assert.True(NotificationRules.Matches(Message("d", 4), withUncategorized));
-        Assert.False(
-            NotificationRules.Matches(Message("e", 5, "general", "build"), withUncategorized)
+        Assert.True(
+            NotificationRules.Matches(Message("a", 1, "general", "deploy", "build"), channels)
         );
+        Assert.False(NotificationRules.Matches(Message("b", 2, "general", "deploy"), channels));
+        Assert.False(NotificationRules.Matches(Message("c", 3), channels));
+        Assert.True(NotificationRules.Matches(Message("d", 4, "alerts"), channels));
+        Assert.False(NotificationRules.Matches(Message("e", 5, "alerts", "build"), channels));
     }
 
     /// <summary>

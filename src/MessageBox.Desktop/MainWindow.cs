@@ -144,22 +144,9 @@ internal sealed class MainWindow : Window
     );
 
     /// <summary>
-    /// 获取当前是否选中了订阅或其频道，用于显示通知设置按钮。
+    /// 获取当前是否选中了具体频道，用于显示通知设置按钮。
     /// </summary>
-    private readonly ObservableValue<bool> _subscriptionSelected = new(false);
-
-    /// <summary>
-    /// 更新通知设置按钮显隐，并请求重绘窗口，避免按钮初次出现时绘制不全。
-    /// </summary>
-    /// <param name="selected">是否选中了订阅或其频道。</param>
-    private void SetSubscriptionSelected(bool selected)
-    {
-        if (_subscriptionSelected.Value == selected)
-            return;
-        _subscriptionSelected.Value = selected;
-        InvalidateVisual();
-        SynchronizationContext.Current?.Post(_ => InvalidateVisual(), null);
-    }
+    private readonly ObservableValue<bool> _notificationChannelSelected = new(false);
 
     /// <summary>
     /// 获取当前导航项。
@@ -322,7 +309,7 @@ internal sealed class MainWindow : Window
                     return;
                 _selected = entry;
                 _heading.Value = entry.Label.Trim();
-                SetSubscriptionSelected(entry.SubscriptionId is not null);
+                _notificationChannelSelected.Value = entry.ChannelId is not null;
                 BuildFilters(true);
                 LoadMessages(scrollToLatest: true);
             })
@@ -520,18 +507,21 @@ internal sealed class MainWindow : Window
                             .Column(1)
                             .CenterVertical()
                             .IsHitTestVisible(false),
-                        // 通知按钮会随导航显隐，放在同一个 StackPanel 中以便宽度随之重算。
+                        // 与回到最新消息按钮一样，让容器负责显隐，避免 MewUI 重放被裁切的按钮。
                         new StackPanel()
                             .Horizontal()
                             .StretchVertical()
                             .Column(2)
                             .Children(
-                                new Button()
-                                    .Content(L.T("🔔 通知", "🔔 Notifications"))
-                                    .BindIsVisible(_subscriptionSelected)
+                                new Grid()
+                                    .BindIsVisible(_notificationChannelSelected)
                                     .Margin(new Thickness(0, 0, 12, 0))
                                     .CenterVertical()
-                                    .OnClick(EditNotifications),
+                                    .Children(
+                                        new Button()
+                                            .Content(L.T("🔔 通知", "🔔 Notifications"))
+                                            .OnClick(EditNotifications)
+                                    ),
                                 WindowChrome.CaptionButtons(this, resizable: true)
                             )
                     )
@@ -647,7 +637,7 @@ internal sealed class MainWindow : Window
         }
         _selected = _entries[index];
         _heading.Value = _selected.Label.Trim();
-        SetSubscriptionSelected(true);
+        _notificationChannelSelected.Value = _selected.ChannelId is not null;
         BuildFilters(true);
         LoadMessages(scrollToLatest: true, messageId: messageId);
     }
@@ -676,19 +666,19 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 编辑当前订阅的系统通知设置，保存后立即生效。
+    /// 编辑当前频道的系统通知设置，保存后立即生效。
     /// </summary>
     private async void EditNotifications()
     {
-        if (_selected.SubscriptionId is not string id)
+        if (
+            _selected.SubscriptionId is not string id
+            || _selected.ChannelId is not string channelId
+        )
             return;
-        LocalSubscription subscription = _state
-            .Store.GetSubscriptions()
-            .Single(item => item.Id == id);
         var editor = new NotificationEditor();
-        editor.Load(subscription.Info, subscription.NotifyEnabled, subscription.NotifyTags);
         var status = new ObservableValue<string>("");
-        var title = L.T($"通知 · {subscription.Name}", $"Notifications · {subscription.Name}");
+        string channelLabel = _selected.Label.Trim();
+        var title = L.T($"通知 · {channelLabel}", $"Notifications · {channelLabel}");
         var dialog = new Window().Fixed(420, 300 + WindowChrome.DialogTitleBarHeight);
         var save = new Button()
             .Content(L.T("保存", "Save"))
@@ -696,7 +686,7 @@ internal sealed class MainWindow : Window
             {
                 try
                 {
-                    _state.UpdateNotification(id, editor.Enabled.Value, editor.Tags);
+                    _state.UpdateNotification(id, channelId, editor.Enabled.Value, editor.Tags);
                     dialog.Close();
                 }
                 catch (Exception exception)
@@ -704,11 +694,39 @@ internal sealed class MainWindow : Window
                             is ArgumentException
                                 or InvalidOperationException
                                 or Microsoft.Data.Sqlite.SqliteException
+                                or System.Text.Json.JsonException
                     )
                 {
                     status.Value = exception.Message;
                 }
             });
+        try
+        {
+            LocalSubscription subscription = _state
+                .Store.GetSubscriptions()
+                .Single(item => item.Id == id);
+            SubscriptionInfo info = subscription.Info;
+            SubscriptionChannel channel = info.Channels.FirstOrDefault(item => item.Id == channelId)
+                ?? throw new InvalidOperationException(
+                    L.T("频道已不可用。", "This channel is no longer available.")
+                );
+            _state
+                .Store.GetChannelNotifications(id)
+                .TryGetValue(channelId, out ChannelNotificationSettings? settings);
+            editor.Load(info, channel, settings);
+        }
+        catch (Exception exception)
+            when (exception
+                    is InvalidOperationException
+                        or Microsoft.Data.Sqlite.SqliteException
+                        or System.Text.Json.JsonException
+            )
+        {
+            status.Value =
+                $"{L.T("读取通知设置失败", "Could not load notification settings")}: {exception.Message}";
+            editor.View.IsEnabled = false;
+            save.IsEnabled = false;
+        }
         dialog.Content(
             WindowChrome.Dialog(
                 dialog,
@@ -948,7 +966,7 @@ internal sealed class MainWindow : Window
                 );
                 _selected = entries[_navigation.SelectedIndex];
                 _heading.Value = _selected.Label.Trim();
-                SetSubscriptionSelected(_selected.SubscriptionId is not null);
+                _notificationChannelSelected.Value = _selected.ChannelId is not null;
                 _entries = entries;
             }
             finally
@@ -964,7 +982,7 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 根据当前目录生成「频道筛选」「标签筛选」下拉按钮：总览和整个订阅可按频道筛选，标签筛选命中任一启用标签的整条消息。
+    /// 根据当前目录生成筛选菜单；选中具体频道时只列出该频道支持的标签。
     /// </summary>
     /// <param name="reset">是否因用户切换导航而重新启用全部频道和标签。</param>
     private void BuildFilters(bool reset)
@@ -1015,18 +1033,32 @@ internal sealed class MainWindow : Window
                     channels
                 )
             );
-        (string Key, string Name)[] tags = subscriptions
-            .SelectMany(item => item.Info.Tags.Select(tag => (Key: tag.Id, tag.Name)))
-            .Append((Key: MessageLimits.UncategorizedTagId, Name: L.T("未分类", "Uncategorized")))
-            .DistinctBy(tag => tag.Key)
-            .ToArray();
+        SubscriptionInfo[] directories = subscriptions.Select(item => item.Info).ToArray();
+        string? selectedChannel = _selected.ChannelId;
+        var tagOptions = directories
+            .SelectMany(info =>
+                selectedChannel is null
+                    ? info.Tags
+                    : info
+                        .Channels.Where(channel => channel.Id == selectedChannel)
+                        .SelectMany(info.GetChannelTags)
+            )
+            .Select(tag => (Key: tag.Id, tag.Name));
+        if (selectedChannel is null || directories.Any(info => info.IncludesUncategorized))
+            tagOptions = tagOptions.Append(
+                (MessageLimits.UncategorizedTagId, L.T("未分类", "Uncategorized"))
+            );
+        (string Key, string Name)[] tags = tagOptions.DistinctBy(tag => tag.Key).ToArray();
         foreach ((string key, _) in tags)
             if (!_knownTags.Contains(key))
                 _enabledTags.Add(key);
         _knownTags.Clear();
         _knownTags.UnionWith(tags.Select(tag => tag.Key));
         _enabledTags.IntersectWith(_knownTags);
-        _filters.Add(FilterButton(L.T("标签筛选", "Tags"), new FilterGroup(_enabledTags), tags));
+        if (tags.Length != 0)
+            _filters.Add(
+                FilterButton(L.T("标签筛选", "Tags"), new FilterGroup(_enabledTags), tags)
+            );
     }
 
     /// <summary>
@@ -1244,6 +1276,8 @@ internal sealed class MainWindow : Window
             _selected.SubscriptionId,
             _selected.ChannelId
         );
+        // 频道未缩小筛选范围时保留历史消息，即使它的标签已不再分配给该频道。
+        bool filterTags = _selected.ChannelId is null || _enabledTags.Count != _knownTags.Count;
         CachedMessage[] visible = cached
             .Where(item =>
                 (
@@ -1251,9 +1285,12 @@ internal sealed class MainWindow : Window
                     || _enabledChannels.Contains($"{item.StationId}/{item.Message.ChannelId}")
                 )
                 && (
-                    item.Message.Tags.Count == 0
-                        ? _enabledTags.Contains(MessageLimits.UncategorizedTagId)
-                        : item.Message.Tags.Any(_enabledTags.Contains)
+                    !filterTags
+                    || (
+                        item.Message.Tags.Count == 0
+                            ? _enabledTags.Contains(MessageLimits.UncategorizedTagId)
+                            : item.Message.Tags.Any(_enabledTags.Contains)
+                    )
                 )
             )
             .Reverse()
@@ -1376,11 +1413,10 @@ internal sealed class MainWindow : Window
         var previewed = new ObservableValue<bool>(false);
         SubscriptionLink? link = null;
         SubscriptionInfo? info = null;
-        var notification = new NotificationEditor();
         var detail = new TextBlock().TextWrapping(TextWrapping.Wrap);
         var confirm = new Button().Content(L.T("添加", "Add")).IsEnabled(false);
         var title = L.T("添加订阅", "Add subscription");
-        var dialog = new Window().Fixed(560, 620 + WindowChrome.DialogTitleBarHeight);
+        var dialog = new Window().Fixed(560, 520 + WindowChrome.DialogTitleBarHeight);
         using var cancellation = new CancellationTokenSource();
         dialog.OnClosed(() => cancellation.Cancel());
         confirm.OnClick(() =>
@@ -1389,7 +1425,7 @@ internal sealed class MainWindow : Window
                 return;
             try
             {
-                _state.Add(link, info, name.Value, notification.Enabled.Value, notification.Tags);
+                _state.Add(link, info, name.Value);
                 dialog.Close();
             }
             catch (Exception exception)
@@ -1422,7 +1458,6 @@ internal sealed class MainWindow : Window
                         tags += (tags.Length == 0 ? "" : ", ") + L.T("未分类", "Uncategorized");
                     detail.Text =
                         $"{L.T("频道", "Channels")}: {string.Join(", ", info.Channels.Select(item => item.Name))}\n{L.T("标签", "Tags")}: {tags}";
-                    notification.Load(info, false, null);
                     status.Value =
                         link.BaseUri.Scheme == "http"
                             ? L.T(
@@ -1471,12 +1506,16 @@ internal sealed class MainWindow : Window
                         new TextBlock().Text(L.T("订阅名称", "Subscription name")),
                         new TextBox().BindText(name),
                         new ScrollViewer().Height(80).Content(detail),
-                        new ScrollViewer()
-                            .Height(130)
-                            .NoHorizontalScroll()
-                            .AutoVerticalScroll()
+                        new TextBlock()
+                            .Text(
+                                L.T(
+                                    "添加后，可在各频道单独开启系统通知。",
+                                    "After adding the subscription, enable system notifications in each channel."
+                                )
+                            )
+                            .TextWrapping(TextWrapping.Wrap)
                             .BindIsVisible(previewed)
-                            .Content(notification.View),
+                            .ThemedFontSize(ThemeFontSize.Small),
                         new TextBlock()
                             .BindText(status)
                             .ThemedFontSize(ThemeFontSize.Small)

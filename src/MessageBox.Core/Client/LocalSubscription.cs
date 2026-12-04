@@ -60,30 +60,17 @@ public sealed class LocalSubscription
     public bool IsRevoked { get; init; }
 
     /// <summary>
-    /// 获取是否为该订阅开启系统通知。
-    /// </summary>
-    public bool NotifyEnabled { get; init; }
-
-    /// <summary>
-    /// 获取通知标签的 JSON 数组，可包含未分类伪标签。
-    /// </summary>
-    public string NotifyTagsJson { get; init; } = "[]";
-
-    /// <summary>
-    /// 解析通知标签集合，损坏数据会显式抛错。
-    /// </summary>
-    public IReadOnlySet<string> NotifyTags =>
-        new HashSet<string>(
-            JsonSerializer.Deserialize(NotifyTagsJson, ClientJsonContext.Default.StringArray)
-                ?? throw new JsonException("本地通知标签为空。"),
-            StringComparer.Ordinal
-        );
-
-    /// <summary>
     /// 解析本地保存的授权目录，损坏数据会显式抛错。
     /// </summary>
-    public SubscriptionInfo Info =>
-        JsonSerializer.Deserialize(InfoJson, ClientJsonContext.Default.SubscriptionInfo)
+    public SubscriptionInfo Info => ParseInfo(InfoJson);
+
+    /// <summary>
+    /// 解析数据库中的授权目录快照。
+    /// </summary>
+    /// <param name="json">授权目录 JSON。</param>
+    /// <returns>解析后的订阅目录。</returns>
+    internal static SubscriptionInfo ParseInfo(string json) =>
+        JsonSerializer.Deserialize(json, ClientJsonContext.Default.SubscriptionInfo)
         ?? throw new JsonException("本地订阅信息为空。");
 }
 

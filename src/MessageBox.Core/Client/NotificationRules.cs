@@ -7,20 +7,36 @@ using RobinCode.MessageBox.Client.Cards;
 namespace MessageBox.Core.Client;
 
 /// <summary>
-/// 判断消息是否命中订阅的通知标签；无标签消息归入“未分类”。
+/// 描述一个频道独立的通知开关与标签。
+/// </summary>
+/// <param name="Enabled">是否开启系统通知。</param>
+/// <param name="Tags">选择的通知标签，可包含未分类。</param>
+public sealed record ChannelNotificationSettings(bool Enabled, IReadOnlySet<string> Tags);
+
+/// <summary>
+/// 按频道和标签判断新消息是否应通知；无标签消息归入“未分类”。
 /// </summary>
 public static class NotificationRules
 {
     /// <summary>
-    /// 判断消息是否应按订阅的通知设置提醒。
+    /// 判断新消息是否命中其所属频道的通知设置。
     /// </summary>
     /// <param name="message">收到的消息。</param>
-    /// <param name="tags">订阅选择的通知标签，可包含未分类伪标签。</param>
-    /// <returns>命中任一通知标签时为 true。</returns>
-    public static bool Matches(MessageEnvelope message, IReadOnlySet<string> tags) =>
-        message.Tags.Count == 0
-            ? tags.Contains(MessageLimits.UncategorizedTagId)
-            : message.Tags.Any(tags.Contains);
+    /// <param name="channels">当前订阅按频道保存的设置。</param>
+    /// <returns>频道开启通知且新消息命中任一通知标签时为 true。</returns>
+    public static bool Matches(
+        MessageEnvelope message,
+        IReadOnlyDictionary<string, ChannelNotificationSettings> channels
+    ) =>
+        !message.Deleted
+        && message.Revision == 1
+        && channels.TryGetValue(message.ChannelId, out ChannelNotificationSettings? settings)
+        && settings.Enabled
+        && (
+            message.Tags.Count == 0
+                ? settings.Tags.Contains(MessageLimits.UncategorizedTagId)
+                : message.Tags.Any(settings.Tags.Contains)
+        );
 
     /// <summary>
     /// 生成通知正文的单行摘要：卡片取首个标题或文本，Markdown 去掉常见标记；不可解析时返回占位文本。
