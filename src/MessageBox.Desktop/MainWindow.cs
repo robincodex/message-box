@@ -593,13 +593,16 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 显示系统通知并记住定位目标。
+    /// 主窗口未激活（包括隐藏到托盘）或最小化时，显示系统通知并记住定位目标。
     /// </summary>
     /// <param name="notification">待显示的通知。</param>
     private void OnNotified(DesktopNotification notification)
     {
+        if (_tray is not { } tray || (IsActive && WindowState != WindowState.Minimized))
+            return;
+
         _lastNotification = notification;
-        _tray?.ShowNotification(notification.Title, notification.Text);
+        tray.ShowNotification(notification.Title, notification.Text);
     }
 
     /// <summary>
