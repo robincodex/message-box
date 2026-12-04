@@ -484,7 +484,7 @@ internal sealed class MainWindow : Window
                             new Button()
                                 .Content("⚙")
                                 .Column(1)
-                                .OnClick(() => _ = SettingsWindow.ShowAsync(this, _state))
+                                .OnClick(() => _ = SettingsWindow.ShowAsync(this, _state, _images))
                         )
                 ),
             _navigation

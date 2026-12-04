@@ -48,8 +48,9 @@ internal static class SettingsWindow
     /// </summary>
     /// <param name="owner">所属窗口。</param>
     /// <param name="state">应用状态。</param>
+    /// <param name="images">主界面共用的图片加载器，用于清除图片缓存。</param>
     /// <returns>窗口关闭时完成的任务。</returns>
-    public static async Task ShowAsync(Window owner, DesktopState state)
+    public static async Task ShowAsync(Window owner, DesktopState state, RemoteImageLoader images)
     {
         ClientSettings current = state.Settings;
         List<string> fonts = ["", .. InstalledFonts.Value];
@@ -136,7 +137,29 @@ internal static class SettingsWindow
         fontSize.OnSelectionChanged(_ => PreviewFonts());
         ShowFonts("");
 
-        var dialog = new Window().Fixed(480, 660 + WindowChrome.DialogTitleBarHeight);
+        var clearImages = new Button().Content(L.T("清除", "Clear")).Left();
+
+        async Task ClearImagesAsync()
+        {
+            clearImages.IsEnabled = false;
+            try
+            {
+                int count = await images.ClearCacheAsync();
+                status.Value = L.T($"已清除 {count} 张缓存图片", $"Cleared {count} cached images");
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException exception)
+            {
+                status.Value = exception.Message;
+            }
+            finally
+            {
+                clearImages.IsEnabled = true;
+            }
+        }
+
+        clearImages.OnClick(() => _ = ClearImagesAsync());
+
+        var dialog = new Window().Fixed(480, 704 + WindowChrome.DialogTitleBarHeight);
         var save = new Button()
             .Content(L.T("保存", "Save"))
             .OnClick(() =>
@@ -199,6 +222,7 @@ internal static class SettingsWindow
                         Row(L.T("字号", "Font size"), fontSize),
                         Row(L.T("关闭主界面时", "On close"), close),
                         Row(L.T("本地保留", "Keep messages"), days),
+                        Row(L.T("图片缓存", "Image cache"), clearImages),
                         new CheckBox()
                             .Content(L.T("开机启动", "Launch at startup"))
                             .BindIsChecked(launch),

@@ -212,7 +212,7 @@ internal sealed class PreviewerWindow : Window
             .Child(new DockPanel().Children(toolbar.DockTop(), editor));
         var header = Bar(
             new Grid()
-                .Columns("auto,*,auto")
+                .Columns("auto,*,auto,auto")
                 .Spacing(12)
                 .Children(
                     new TextBlock().Text("预览").FontSize(16).Bold().CenterVertical(),
@@ -223,9 +223,14 @@ internal sealed class PreviewerWindow : Window
                         .Column(1)
                         .CenterVertical(),
                     new Button()
+                        .Content("清除图片缓存")
+                        .OnClick(() => _ = ClearImageCacheAsync())
+                        .Column(2)
+                        .CenterVertical(),
+                    new Button()
                         .BindContent(_themeLabel)
                         .OnClick(CycleTheme)
-                        .Column(2)
+                        .Column(3)
                         .CenterVertical()
                 )
         );
@@ -356,6 +361,17 @@ internal sealed class PreviewerWindow : Window
         _statusText.Foreground(StatusColor(Application.Current.Theme));
         _preview.Child(_renderer.Render(contentType, content));
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// 清除图片缓存并重新渲染预览，使图片重新下载。
+    /// </summary>
+    /// <returns>清除并重绘完成的任务。</returns>
+    private async Task ClearImageCacheAsync()
+    {
+        await _images.ClearCacheAsync();
+        RenderPreview();
+        this.ShowToast("已清除图片缓存");
     }
 
     /// <summary>

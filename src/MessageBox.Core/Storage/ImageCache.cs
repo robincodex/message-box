@@ -29,6 +29,12 @@ public interface IImageCache
     /// <param name="owner">引用图片的消息。</param>
     /// <param name="sha1">图片内容的 SHA1。</param>
     void AddReference(ImageOwner owner, string sha1);
+
+    /// <summary>
+    /// 清空全部缓存图片及其地址映射和消息引用。
+    /// </summary>
+    /// <returns>删除的图片数。</returns>
+    int Clear();
 }
 
 /// <summary>

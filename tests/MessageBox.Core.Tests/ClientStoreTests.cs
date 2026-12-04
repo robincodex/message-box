@@ -345,6 +345,34 @@ public sealed class ClientStoreTests
     }
 
     /// <summary>
+    /// 验证清空图片缓存会删除全部图片、地址映射与消息引用，但保留消息站 logo。
+    /// </summary>
+    [Fact]
+    public void ImageCache_ClearRemovesImagesButKeepsLogos()
+    {
+        using var fixture = new StoreFixture();
+        var store = new ClientStore(fixture.DatabasePath, fixture.Clock);
+        string id = store.AddSubscription(Link, Info("first"), "First", "encrypted");
+        store.ApplyBatch(id, Batch(1, Message("with-image", 1)));
+        CachedMessage message = Assert.Single(store.GetMessages(id));
+        string sha1 = store.Save(
+            "https://a.example/1.png",
+            "abc"u8.ToArray(),
+            TimeSpan.FromDays(1)
+        );
+        store.Save("https://b.example/2.png", "def"u8.ToArray(), TimeSpan.FromDays(1));
+        store.AddReference(new ImageOwner(message.StationId, message.Message.Id), sha1);
+        store.SaveStationLogo("station-a", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1]);
+
+        Assert.Equal(2, store.Clear());
+        Assert.Null(store.Find("https://a.example/1.png"));
+        Assert.Null(store.Find("https://b.example/2.png"));
+        Assert.Equal(0, store.Clear());
+        Assert.NotNull(store.GetStationLogo("station-a"));
+        Assert.Equal("with-image", Assert.Single(store.GetMessages(id)).Message.Id);
+    }
+
+    /// <summary>
     /// 验证消息站 logo 按站点缓存，重新保存时替换旧内容，并拒绝非图片数据。
     /// </summary>
     [Fact]

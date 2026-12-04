@@ -104,6 +104,7 @@ dotnet publish src\MessageBox.Desktop\MessageBox.Desktop.csproj -c Release -r wi
 - **图片缓存**：`RemoteImageLoader(IImageCache?)` 先查 `ClientStore` 的持久缓存（`client_image_blobs` 以内容 SHA1 去重，
   `client_image_urls` 记地址映射与过期时间，`client_message_images` 记消息引用）。时长由 `ImageCachePolicy` 按
   `Cache-Control`/`Expires` 计算，缺省 1 天、最长 7 天。`DeleteExpired` 删除消息时只清理无其他引用的图片。
+  `RemoteImageLoader.ClearCacheAsync` 清空内存缓存与 `IImageCache.Clear`（保留消息站 logo，随后尽力 `VACUUM`）。
   Dapper 会把 `byte[]` 参数当列表展开（row value misused），BLOB 写入需用原生 `SqliteCommand`。
 
 ## 服务端与管理页要点

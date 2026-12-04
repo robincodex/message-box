@@ -122,6 +122,16 @@ public sealed class RemoteImageLoader : IDisposable
     ) => new MarkdownResolver(this, owner, message);
 
     /// <summary>
+    /// 清除内存与持久图片缓存，之后显示的图片会重新下载；已显示的图片不受影响。
+    /// </summary>
+    /// <returns>从持久缓存删除的图片数；只有内存缓存时为 0。</returns>
+    public async Task<int> ClearCacheAsync()
+    {
+        _cache.Clear();
+        return _store is { } store ? await Task.Run(store.Clear).ConfigureAwait(false) : 0;
+    }
+
+    /// <summary>
     /// 释放 HTTP 客户端。
     /// </summary>
     public void Dispose() => _http.Dispose();

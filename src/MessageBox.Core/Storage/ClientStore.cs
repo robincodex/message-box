@@ -689,6 +689,33 @@ public sealed class ClientStore : IImageCache
         return deleted;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>消息站 logo 单独保存，不受影响；清空后尝试压缩数据库以释放磁盘空间。</remarks>
+    public int Clear()
+    {
+        using var connection = Open();
+        int deleted;
+        using (var transaction = connection.BeginTransaction(deferred: false))
+        {
+            connection.Execute("DELETE FROM client_image_urls;", transaction: transaction);
+            connection.Execute("DELETE FROM client_message_images;", transaction: transaction);
+            deleted = connection.Execute(
+                "DELETE FROM client_image_blobs;",
+                transaction: transaction
+            );
+            transaction.Commit();
+        }
+
+        try
+        {
+            connection.Execute("VACUUM;");
+        }
+        // 数据库正被同步占用时跳过压缩，空闲页会在之后的写入中复用。
+        catch (SqliteException) { }
+
+        return deleted;
+    }
+
     /// <summary>
     /// 删除指定消息的图片引用，并清理已不再被其他消息引用的图片内容。
     /// </summary>
