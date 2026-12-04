@@ -1,7 +1,10 @@
+using Aprillz.MewUI;
+using Aprillz.MewUI.Markdown;
 using Markdig;
 using Markdig.Parsers.Inlines;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
+using MessageBox.Core.Storage;
 using MessageBox.Rendering;
 
 namespace MessageBox.Core.Tests;
@@ -11,6 +14,11 @@ namespace MessageBox.Core.Tests;
 /// </summary>
 public sealed class MarkdownImageSizeTests
 {
+    /// <summary>
+    /// 测试图片的固定地址，不访问网络。
+    /// </summary>
+    private const string ImageUrl = "https://example.test/animation.png";
+
     /// <summary>
     /// 验证正数宽高可按任意顺序解析，并且支持单独约束一条边。
     /// </summary>
@@ -97,17 +105,94 @@ public sealed class MarkdownImageSizeTests
             "![alt](https://example.test/a.png){width=120 height=80}",
             pipeline
         );
-        var sized = Assert.IsType<MessageRenderer.SizedImageInline>(
-            Assert.Single(sizedDocument.Descendants<LinkInline>())
-        );
+        var sized = Assert.Single(sizedDocument.Descendants<LinkInline>());
+        Assert.True(sized.IsImage);
         Assert.Equal("https://example.test/a.png", sized.Url);
         Assert.Equal("alt", sized.Label);
-        Assert.Equal(120, sized.Width);
-        Assert.Equal(80, sized.Height);
+        Assert.Equal(new Size(120, 80), MessageRenderer.ReadImageSizeFromTitle(sized.Title));
 
-        var ordinaryDocument = Markdown.Parse("![alt](https://example.test/a.png)", pipeline);
-        Assert.IsNotType<MessageRenderer.SizedImageInline>(
-            Assert.Single(ordinaryDocument.Descendants<LinkInline>())
+        var ordinaryDocument = Markdown.Parse(
+            """![alt](https://example.test/a.png "width=120 height=80")""",
+            pipeline
         );
+        var ordinary = Assert.Single(ordinaryDocument.Descendants<LinkInline>());
+        Assert.True(ordinary.IsImage);
+        Assert.Equal("width=120 height=80", ordinary.Title);
+        Assert.Null(MessageRenderer.ReadImageSizeFromTitle(ordinary.Title));
+    }
+
+    /// <summary>
+    /// 验证空替代文本的 APNG 仍按指定尺寸布局，且原始图片保持动画源。
+    /// </summary>
+    /// <param name="attributes">尺寸属性。</param>
+    /// <param name="expectedSide">缩放后的正方形边长。</param>
+    [Theory]
+    [InlineData("width=25 height=25", 25)]
+    [InlineData("width=40 height=25", 25)]
+    [InlineData("height=25", 25)]
+    [InlineData("width=100", 50)]
+    public async Task MarkdownResolver_ConstrainsAnimatedImageWithEmptyAlternative(
+        string attributes,
+        int expectedSide
+    )
+    {
+        using var images = new RemoteImageLoader(new AnimatedImageCache());
+        var renderer = new MessageRenderer(images);
+        string markdown = $"![]({ImageUrl}){{{attributes}}}";
+        var presenter = renderer.CreateMarkdown(markdown);
+        var builder = new MarkdownPipelineBuilder();
+        presenter.Options.ConfigurePipeline?.Invoke(builder);
+        var link = Assert.Single(
+            Markdown.Parse(markdown, builder.Build()).Descendants<LinkInline>()
+        );
+        Assert.True(link.IsImage);
+
+        var resolver = Assert.IsAssignableFrom<IMarkdownImageResolver>(presenter.ImageResolver);
+        using var sized = await resolver.ResolveAsync(
+            new MarkdownImageRequest(ImageUrl, null, "", link.Title),
+            CancellationToken.None
+        );
+        using var original = await resolver.ResolveAsync(
+            new MarkdownImageRequest(ImageUrl, null, "", "原始标题"),
+            CancellationToken.None
+        );
+
+        Assert.NotNull(sized);
+        var source = Assert.IsAssignableFrom<IVectorImageSource>(sized.Source);
+        Assert.Equal(new Size(expectedSide, expectedSide), source.IntrinsicSize);
+        Assert.NotNull(original);
+        var animation = Assert.IsType<ApngImageSource>(original.Source);
+        Assert.Equal(
+            (50, 50, 2),
+            (animation.PixelWidth, animation.PixelHeight, animation.FrameCount)
+        );
+    }
+
+    /// <summary>
+    /// 返回程序生成的 50×50 两帧 APNG，无需访问网络。
+    /// </summary>
+    private sealed class AnimatedImageCache : IImageCache
+    {
+        /// <inheritdoc/>
+        public CachedImage? Find(string url) =>
+            url == ImageUrl
+                ? new CachedImage(
+                    "test-image",
+                    Convert.FromBase64String(
+                        "iVBORw0KGgoAAAANSUhEUgAAADIAAAAyCAYAAAAeP4ixAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAyAAAAMgAAAAAAAAAAAAEABgAAGC/JqwAAAFhJREFUeJztz8EJwDAAxLDbf+l0iUBM0cN/a2c7f2ivB0BA4oHUAqkFUgukFkgtkFogtUBqgdQCqQVSC6QWSC2QWiC1QGqB1AKpBVILpBZILZBaez1wC/IBsDN1lmIrTUAAAAAaZmNUTAAAAAEAAAAyAAAAMgAAAAAAAAAAAAEABgAAg1wjfwAAAGNmZEFUAAAAAnic7c+xCcAAEMSw33/pZImAj6DCvXV3z/OP8gEQkPHyARCQ8fIBEJDx8gEQkPHyARCQ8fIBEJDx8gEQkPHyARCQ8fIBEJDx8gEQkPHyARCQ8fIBEJDxrh74phc6nnWWN5cEjgAAAABJRU5ErkJggg=="
+                    )
+                )
+                : throw new InvalidOperationException($"测试未预期图片地址：{url}");
+
+        /// <inheritdoc/>
+        public string Save(string url, byte[] data, TimeSpan lifetime) =>
+            throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public void AddReference(ImageOwner owner, string sha1) =>
+            throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public int Clear() => throw new NotSupportedException();
     }
 }

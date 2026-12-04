@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Markdown;
+using Aprillz.MewUI.Rendering;
+using Aprillz.MewUI.Resources;
 using MessageBox.Core.Storage;
 using RobinCode.MessageBox.Client.Cards;
 
@@ -272,14 +274,128 @@ public sealed class RemoteImageLoader : IDisposable
                 return null;
             }
 
+            var sized = MessageRenderer.ReadImageSizeFromTitle(request.Title) is Size bounds
+                ? new SizedMarkdownImageSource(image, bounds)
+                : null;
+            if (sized is not null && Application.IsRunning)
+            {
+                // 在原生异步解析流程中创建位图，解码失败时仍能显示替代文本。
+                sized.Prepare(Application.Current.GraphicsFactory);
+            }
+
+            IImageSource source = sized is null ? image.Source : sized;
             if (image.Source is not ApngImageSource animation)
             {
-                return new MarkdownImageLease(image.Source);
+                return new MarkdownImageLease(source, sized is null ? null : sized.Dispose);
             }
 
             Action redraw = owner.InvalidateVisual;
             animation.Changed += redraw;
-            return new MarkdownImageLease(animation, () => animation.Changed -= redraw);
+            return new MarkdownImageLease(source, () =>
+            {
+                animation.Changed -= redraw;
+                sized?.Dispose();
+            });
+        }
+    }
+
+    /// <summary>
+    /// 通过 MewUI 可独立设置布局尺寸的图片接口绘制原图，继续共用缓存和 APNG 的可写位图。
+    /// </summary>
+    /// <param name="image">已解码的原图。</param>
+    /// <param name="bounds">显示宽高的上限。</param>
+    private sealed class SizedMarkdownImageSource(LoadedImage image, Size bounds)
+        : IVectorImageSource,
+            IDisposable
+    {
+        /// <summary>
+        /// 绘制时使用的原图方向。
+        /// </summary>
+        private readonly ImageOrientation _orientation = GetOrientation(image.Source);
+
+        /// <summary>
+        /// 当前图片租约持有的后端位图；动画通过同一位图呈现新帧。
+        /// </summary>
+        private IImage? _bitmap;
+
+        /// <inheritdoc/>
+        public Size IntrinsicSize { get; } =
+            Fit(
+                OrientationTransform.GetOrientedSize(
+                    GetOrientation(image.Source),
+                    image.PixelWidth,
+                    image.PixelHeight
+                ),
+                bounds
+            );
+
+        /// <inheritdoc/>
+        public IImage CreateImage(IGraphicsFactory factory)
+        {
+            double scale = Math.Min(
+                1,
+                (double)MessageRenderer.MaximumImageDimension
+                    / Math.Max(image.PixelWidth, image.PixelHeight)
+            );
+            return image.Source.CreateImage(
+                factory,
+                (int)Math.Ceiling(image.PixelWidth * scale),
+                (int)Math.Ceiling(image.PixelHeight * scale)
+            );
+        }
+
+        /// <inheritdoc/>
+        public void Render(IGraphicsContext context, Rect destination)
+        {
+            var bitmap = _bitmap ?? Prepare(Application.Current.GraphicsFactory);
+            var size = OrientationTransform.GetOrientedSize(
+                _orientation,
+                bitmap.PixelWidth,
+                bitmap.PixelHeight
+            );
+            context.DrawImageOriented(
+                bitmap,
+                _orientation,
+                bitmap.PixelWidth,
+                bitmap.PixelHeight,
+                new Rect(0, 0, size.Width, size.Height),
+                destination
+            );
+        }
+
+        /// <inheritdoc/>
+        public void Dispose() => _bitmap?.Dispose();
+
+        /// <summary>
+        /// 准备可在此租约内复用的后端位图。
+        /// </summary>
+        /// <param name="factory">当前应用的图形工厂。</param>
+        /// <returns>后端位图。</returns>
+        public IImage Prepare(IGraphicsFactory factory) => _bitmap ??= CreateImage(factory);
+
+        /// <summary>
+        /// 读取图片方向；没有方向元数据时保持原方向。
+        /// </summary>
+        /// <param name="source">原图。</param>
+        /// <returns>归一化的方向。</returns>
+        private static ImageOrientation GetOrientation(IImageSource source) =>
+            source is IOrientedImageSource oriented
+                ? OrientationTransform.Normalize(oriented.Orientation)
+                : ImageOrientation.Normal;
+
+        /// <summary>
+        /// 在不放大和不裁剪的前提下，把原尺寸等比缩放到指定边界内。
+        /// </summary>
+        /// <param name="original">原图尺寸。</param>
+        /// <param name="bounds">尺寸上限。</param>
+        /// <returns>缩放后的尺寸。</returns>
+        private static Size Fit(Size original, Size bounds)
+        {
+            double scale = Math.Min(
+                1,
+                Math.Min(bounds.Width / original.Width, bounds.Height / original.Height)
+            );
+            return new Size(original.Width * scale, original.Height * scale);
         }
     }
 }

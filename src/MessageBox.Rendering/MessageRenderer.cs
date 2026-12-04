@@ -1,8 +1,6 @@
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Markdown;
-using Aprillz.MewUI.Rendering;
-using Aprillz.MewUI.Text;
 using Markdig.Helpers;
 using Markdig.Parsers;
 using Markdig.Parsers.Inlines;
@@ -20,6 +18,16 @@ namespace MessageBox.Rendering;
 /// <param name="images">共享的远程图片加载器。</param>
 public sealed class MessageRenderer(RemoteImageLoader images)
 {
+    /// <summary>
+    /// Markdown 图片可指定的最大边长（DIP）。
+    /// </summary>
+    internal const int MaximumImageDimension = 2048;
+
+    /// <summary>
+    /// 尺寸元数据借用原生图片解析请求的标题字段；前缀用于区别正文中的普通标题。
+    /// </summary>
+    private const string ImageSizeTitlePrefix = "\0MessageBox.ImageSize:";
+
     /// <summary>
     /// Markdown 渲染选项：不解释原始 HTML。
     /// </summary>
@@ -81,21 +89,6 @@ public sealed class MessageRenderer(RemoteImageLoader images)
         var presenter = new MarkdownPresenter();
         return presenter
             .Options(SafeMarkdownOptions)
-            .Renderers(
-                new MarkdownRenderers().RegisterInline<SizedImageInline>(
-                    (image, _) =>
-                        string.IsNullOrWhiteSpace(image.Url)
-                            ? null
-                            : new SizedMarkdownImage(
-                                Images,
-                                image.Url,
-                                _owner,
-                                presenter,
-                                image.Width,
-                                image.Height
-                            )
-                )
-            )
             .ImageResolver(Images.CreateMarkdownResolver(presenter, _owner))
             .IsSelectionEnabled(true)
             .OnLinkRequested(args =>
@@ -103,6 +96,18 @@ public sealed class MessageRenderer(RemoteImageLoader images)
             )
             .Markdown(markdown);
     }
+
+    /// <summary>
+    /// 读取图片解析器内部传递的尺寸约束，普通图片标题不参与布局。
+    /// </summary>
+    /// <param name="title">图片解析请求携带的标题。</param>
+    /// <returns>有显式尺寸时返回显示上限，否则返回 null。</returns>
+    internal static Size? ReadImageSizeFromTitle(string? title) =>
+        title is not null
+        && title.StartsWith(ImageSizeTitlePrefix, StringComparison.Ordinal)
+        && TryParseImageSize(title[ImageSizeTitlePrefix.Length..], out int? width, out int? height)
+            ? new Size(width ?? MaximumImageDimension, height ?? MaximumImageDimension)
+            : null;
 
     /// <summary>
     /// 解析图片标记中的最大宽度和高度；两项均可省略，但至少需要一项。
@@ -133,7 +138,7 @@ public sealed class MessageRenderer(RemoteImageLoader images)
                     System.Globalization.CultureInfo.InvariantCulture,
                     out int value
                 )
-                || value is < 1 or > 2048
+                || value is < 1 or > MaximumImageDimension
             )
             {
                 return false;
@@ -191,7 +196,11 @@ public sealed class MessageRenderer(RemoteImageLoader images)
                 return false;
             }
 
-            var image = new SizedImageInline(url, alternative, width, height);
+            // MewUI 对图片节点跳过自定义内联渲染器，让原生图片在解析请求中带上尺寸。
+            string title = FormattableString.Invariant(
+                $"{ImageSizeTitlePrefix}width={width ?? MaximumImageDimension} height={height ?? MaximumImageDimension}"
+            );
+            var image = new LinkInline(url, title) { IsImage = true, Label = alternative };
             if (alternative.Length > 0)
             {
                 image.AppendChild(new LiteralInline(alternative));
@@ -279,181 +288,6 @@ public sealed class MessageRenderer(RemoteImageLoader images)
         height = parsedHeight;
         length = attributesEnd - start + 1;
         return true;
-    }
-
-    /// <summary>
-    /// 持有图片地址与显示边界的 Markdown 图片节点。
-    /// </summary>
-    internal sealed class SizedImageInline : LinkInline
-    {
-        /// <summary>
-        /// 创建带尺寸约束的 Markdown 图片节点。
-        /// </summary>
-        /// <param name="url">图片地址。</param>
-        /// <param name="alternative">替代文本。</param>
-        /// <param name="width">最大显示宽度。</param>
-        /// <param name="height">最大显示高度。</param>
-        public SizedImageInline(string url, string alternative, int? width, int? height)
-        {
-            base.Url = url;
-            IsImage = true;
-            Label = alternative;
-            Width = width;
-            Height = height;
-        }
-
-        /// <summary>
-        /// 获取最大显示宽度。
-        /// </summary>
-        public int? Width { get; }
-
-        /// <summary>
-        /// 获取最大显示高度。
-        /// </summary>
-        public int? Height { get; }
-    }
-
-    /// <summary>
-    /// 在 Markdown 文本布局中绘制受尺寸约束的远程图片。
-    /// </summary>
-    private sealed class SizedMarkdownImage : IInlineTextObject
-    {
-        /// <summary>
-        /// 图片加载器。
-        /// </summary>
-        private readonly RemoteImageLoader _images;
-
-        /// <summary>
-        /// 图片绝对地址。
-        /// </summary>
-        private readonly string _url;
-
-        /// <summary>
-        /// 引用图片的消息。
-        /// </summary>
-        private readonly ImageOwner? _owner;
-
-        /// <summary>
-        /// 显示图片的 Markdown 视图。
-        /// </summary>
-        private readonly MarkdownPresenter _presenter;
-
-        /// <summary>
-        /// 最大显示宽度。
-        /// </summary>
-        private readonly int? _maxWidth;
-
-        /// <summary>
-        /// 最大显示高度。
-        /// </summary>
-        private readonly int? _maxHeight;
-
-        /// <summary>
-        /// 已加载的图片。
-        /// </summary>
-        private LoadedImage? _image;
-
-        /// <summary>
-        /// 创建图片对象并开始异步加载。
-        /// </summary>
-        /// <param name="images">图片加载器。</param>
-        /// <param name="url">图片地址。</param>
-        /// <param name="owner">消息身份。</param>
-        /// <param name="presenter">Markdown 视图。</param>
-        /// <param name="maxWidth">最大显示宽度。</param>
-        /// <param name="maxHeight">最大显示高度。</param>
-        public SizedMarkdownImage(
-            RemoteImageLoader images,
-            string url,
-            ImageOwner? owner,
-            MarkdownPresenter presenter,
-            int? maxWidth,
-            int? maxHeight
-        )
-        {
-            _images = images;
-            _url = url;
-            _owner = owner;
-            _presenter = presenter;
-            _maxWidth = maxWidth;
-            _maxHeight = maxHeight;
-            _ = LoadAsync();
-        }
-
-        /// <inheritdoc/>
-        public InlineMetrics Measure()
-        {
-            if (_image is not { } image)
-            {
-                double width = _maxWidth ?? 64;
-                double height = _maxHeight ?? 64;
-                return new InlineMetrics(width, height, height);
-            }
-
-            double scale = GetScale(image);
-            double measuredWidth = image.PixelWidth * scale;
-            double measuredHeight = image.PixelHeight * scale;
-            return new InlineMetrics(measuredWidth, measuredHeight, measuredHeight);
-        }
-
-        /// <inheritdoc/>
-        public void Draw(ITextRenderContext context, Point origin)
-        {
-            if (_image is not { } image)
-            {
-                return;
-            }
-
-            double scale = GetScale(image);
-            double width = image.PixelWidth * scale;
-            double height = image.PixelHeight * scale;
-            var bitmap = image.Source.CreateImage(Application.Current.GraphicsFactory);
-            context.Graphics.DrawImage(bitmap, new Rect(origin.X, origin.Y, width, height));
-        }
-
-        /// <summary>
-        /// 异步加载图片，完成后重新测量 Markdown 文本。
-        /// </summary>
-        private async Task LoadAsync()
-        {
-            _image = await _images.LoadAsync(_url, _owner);
-            if (_image?.Source is ApngImageSource animation)
-            {
-                animation.Changed += OnImageChanged;
-            }
-
-            _presenter.InvalidateMeasure();
-            _presenter.InvalidateVisual();
-        }
-
-        /// <summary>
-        /// 动画帧变化时重绘 Markdown 视图。
-        /// </summary>
-        private void OnImageChanged() => _presenter.InvalidateVisual();
-
-        /// <summary>
-        /// 计算保持原始比例且不放大的缩放比例。
-        /// </summary>
-        /// <param name="image">已加载的图片。</param>
-        /// <returns>缩放比例。</returns>
-        private double GetScale(LoadedImage image)
-        {
-            double scale = Math.Min(
-                1,
-                Math.Min(2048.0 / image.PixelWidth, 2048.0 / image.PixelHeight)
-            );
-            if (_maxWidth is int width)
-            {
-                scale = Math.Min(scale, (double)width / image.PixelWidth);
-            }
-
-            if (_maxHeight is int height)
-            {
-                scale = Math.Min(scale, (double)height / image.PixelHeight);
-            }
-
-            return scale;
-        }
     }
 
     /// <summary>
