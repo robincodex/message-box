@@ -53,7 +53,7 @@ await client.PublishAsync("general", new MarkdownMessageBuilder().Heading("构�
 从 [Releases](https://github.com/robincodex/message-box/releases) 下载 `MessageBox.Desktop-*-win-x64.zip`，
 解压后运行 `MessageBox.Desktop.exe`，点击「添加订阅」并粘贴订阅链接即可。
 
-- 类 Discord 布局：左侧订阅和频道，右侧消息列表，最新消息在底部，可按频道和标签筛选。
+- 类 Discord 布局：左侧订阅和频道，右侧消息列表按内容调整行高，可按频道和标签筛选。停在底部时自动跟随新消息，向上翻阅时不会被拉回底部。
 - 实时推送，断线自动重连并补发；多个订阅收到同一消息时自动去重。
 - 可按标签开启系统通知，点击通知定位到对应消息。
 - 关闭窗口最小化到托盘，支持开机启动、主题、语言、字体字号等设置。

@@ -51,7 +51,17 @@ internal sealed class MainWindow : Window
     /// <summary>
     /// 获取右侧消息列表，模板仅创建可见项。
     /// </summary>
-    private MessageListBox _messages = null!;
+    private ItemsControl _messages = null!;
+
+    /// <summary>
+    /// 获取已实现的消息行，用于按布局位置判断贴底及在重新绑定时定位。
+    /// </summary>
+    private readonly HashSet<ItemContainer> _realizedMessages = [];
+
+    /// <summary>
+    /// 记录待布局确认的定位目标；重绑时底部锚定可能覆盖首次滚动请求。
+    /// </summary>
+    private string? _pendingMessageLocation;
 
     /// <summary>
     /// 获取“回到最新消息”按钮的显示状态；按钮叠放在消息列表右下角，仅在未贴底时显示。
@@ -59,32 +69,7 @@ internal sealed class MainWindow : Window
     private readonly ObservableValue<bool> _showJumpToLatest = new(false);
 
     /// <summary>
-    /// 获取新消息到达时是否继续贴底；用户向上滚动即取消，重新滚到底部或点击回到最新消息后恢复。
-    /// </summary>
-    private bool _followLatest = true;
-
-    /// <summary>
-    /// 获取上一次滚动通知时的垂直偏移，用于判断用户是否向上翻阅。
-    /// </summary>
-    private double _lastScrollOffset;
-
-    /// <summary>
-    /// 获取是否检测到尚未确认的向上滚动；需等布局完成后再判断是否已离开底部。
-    /// </summary>
-    private bool _pendingScrollUp;
-
-    /// <summary>
-    /// 获取是否正在刷新消息列表；期间的滚动变化由程序引起，不视为用户操作。
-    /// </summary>
-    private bool _loadingMessages;
-
-    /// <summary>
-    /// 获取追加消息前视口顶部消息的索引与位置；不跟随最新消息时用于在随后的布局后复位视口。
-    /// </summary>
-    private (int Index, double Y)? _scrollAnchor;
-
-    /// <summary>
-    /// 获取定期检查消息列表是否贴底的定时器；滚动事件触发时布局尚未更新，贴底状态需在布局后判断。
+    /// 获取定期检查消息列表是否贴底的定时器；需要在滚动后的布局完成后读取行位置。
     /// </summary>
     private readonly DispatcherTimer _scrollWatcher = new(TimeSpan.FromMilliseconds(200));
 
@@ -117,11 +102,6 @@ internal sealed class MainWindow : Window
     /// 记录上次显示的频道，目录刷新时只自动启用新增频道。
     /// </summary>
     private readonly HashSet<string> _knownChannels = new(StringComparer.Ordinal);
-
-    /// <summary>
-    /// 保存当前可见数量，连接状态更新时不重新绑定消息列表。
-    /// </summary>
-    private int _visibleCount;
 
     /// <summary>
     /// 消息列表绑定的可变集合；新消息以增量方式追加，避免重置虚拟列表的行高缓存和滚动位置。
@@ -169,8 +149,7 @@ internal sealed class MainWindow : Window
     private readonly ObservableValue<bool> _subscriptionSelected = new(false);
 
     /// <summary>
-    /// 更新是否选中订阅，并在通知按钮显隐变化后重绘整个窗口（含布局完成后的下一轮）。
-    /// 仅依赖局部重绘时，按钮新出现的区域可能直到鼠标悬停才被绘制完整。
+    /// 更新通知设置按钮显隐，并请求重绘窗口，避免按钮初次出现时绘制不全。
     /// </summary>
     /// <param name="selected">是否选中了订阅或其频道。</param>
     private void SetSubscriptionSelected(bool selected)
@@ -193,19 +172,14 @@ internal sealed class MainWindow : Window
     private List<NavigationEntry> _entries = [];
 
     /// <summary>
-    /// 获取当前列表中显示的消息，用于定位单条消息。
-    /// </summary>
-    private CachedMessage[] _visible = [];
-
-    /// <summary>
     /// 标识导航刷新，防止重新绑定造成递归选择事件。
     /// </summary>
     private bool _refreshing;
 
     /// <summary>
-    /// 标识程序主动高亮消息，避免选择事件立即清除高亮。
+    /// 获取由系统通知定位并高亮的消息键；普通消息行没有选择状态。
     /// </summary>
-    private bool _highlighting;
+    private readonly ObservableValue<string?> _highlightedMessageKey = new(null);
 
     /// <summary>
     /// 获取是否以开机启动方式隐藏启动。
@@ -332,7 +306,8 @@ internal sealed class MainWindow : Window
     /// </summary>
     protected override void OnBuild()
     {
-        _messages = new MessageListBox { HorizontalScroll = ScrollMode.Disabled };
+        _realizedMessages.Clear();
+        _messages = new ItemsControl();
         _navigation = new ListBox();
         _filters = new WrapPanel();
         _navigation
@@ -349,7 +324,7 @@ internal sealed class MainWindow : Window
                 _heading.Value = entry.Label.Trim();
                 SetSubscriptionSelected(entry.SubscriptionId is not null);
                 BuildFilters(true);
-                LoadMessages();
+                LoadMessages(scrollToLatest: true);
             })
             .ItemTemplate<NavigationEntry>(
                 build: context =>
@@ -382,20 +357,39 @@ internal sealed class MainWindow : Window
                         logo.Child(LogoContent(entry.StationId, entry.Label));
                 }
             );
-        _messages.ScrollChanged += OnMessagesScrolled;
         _messages
-            .VariableHeightPresenter()
-            .ItemPadding(new Thickness(0))
+            .VariableHeightPresenter(ItemsAnchor.Bottom)
+            .ItemsSource(new ItemsView<CachedMessage>(_messageItems, keySelector: MessageKey))
+            .ItemPadding(Thickness.Zero)
             .BorderThickness(0)
             .WithTheme((theme, list) => list.Background(theme.Palette.WindowBackground))
-            .OnSelectionChanged(item =>
+            .OnKeyDown(ScrollMessagesWithKeyboard)
+            .OnMouseDown(e =>
             {
-                // 消息行只用于阅读，点击后不保留选中高亮；通知定位的高亮除外。
-                if (item is not null && !_highlighting)
-                    _messages.ClearSelection();
+                if (e.Button == MouseButton.Left)
+                {
+                    _pendingMessageLocation = null;
+                    _highlightedMessageKey.Value = null;
+                }
             })
-            .ItemTemplate<CachedMessage>(
-                build: context =>
+            .PrepareContainer<CachedMessage>(
+                (container, _, _, _) => _realizedMessages.Add(container)
+            )
+            .ClearContainer<CachedMessage>(
+                (container, _, _, _) => _realizedMessages.Remove(container)
+            );
+        _messages.ItemTemplate = new DelegateTemplate<CachedMessage>(
+            build: context =>
+                new Grid().Children(
+                    new Border()
+                        .Register(context, "highlight")
+                        .IsHitTestVisible(false)
+                        .WithTheme(
+                            (theme, border) =>
+                                border.Background(
+                                    theme.Palette.WindowBackground.Lerp(theme.Palette.Accent, 0.18)
+                                )
+                        ),
                     new StackPanel()
                         .Vertical()
                         .Spacing(4)
@@ -416,38 +410,46 @@ internal sealed class MainWindow : Window
                                         .CenterVertical()
                                 ),
                             new Border().Register(context, "body")
-                        ),
-                bind: (_, item, _, context) =>
-                {
-                    MessageEnvelope message = item.Message;
-                    context.Get<TextBlock>("channel").Text = $"# {ChannelName(item)}";
-                    TextBlock time = context.Get<TextBlock>("time");
-                    time.Text =
-                        $"{message.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
-                        + (message.UpdatedAt is null ? "" : $" · {L.T("已编辑", "Edited")}");
-                    time.ToolTip(
-                        message.UpdatedAt is { } updatedAt
-                            ? L.T(
-                                $"编辑时间：{updatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}",
-                                $"Edited at: {updatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
-                            )
-                            : null
+                        )
+                ),
+            bind: (_, item, _, context) =>
+            {
+                string key = MessageKey(item);
+                context.Bind(
+                    context.Get<Border>("highlight"),
+                    UIElement.IsVisibleProperty,
+                    _highlightedMessageKey,
+                    highlighted => highlighted == key
+                );
+                MessageEnvelope message = item.Message;
+                context.Get<TextBlock>("channel").Text = $"# {ChannelName(item)}";
+                TextBlock time = context.Get<TextBlock>("time");
+                time.Text =
+                    $"{message.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
+                    + (message.UpdatedAt is null ? "" : $" · {L.T("已编辑", "Edited")}");
+                time.ToolTip(
+                    message.UpdatedAt is { } updatedAt
+                        ? L.T(
+                            $"编辑时间：{updatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}",
+                            $"Edited at: {updatedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
+                        )
+                        : null
+                );
+                context.Get<TextBlock>("tags").Text =
+                    message.Tags.Count == 0
+                        ? ""
+                        : string.Join("  ", message.Tags.Select(tag => $"🏷 {tag}"));
+                context
+                    .Get<Border>("body")
+                    .Child(
+                        _renderer.Render(
+                            message.ContentType,
+                            message.Content,
+                            new ImageOwner(item.StationId, message.Id)
+                        )
                     );
-                    context.Get<TextBlock>("tags").Text =
-                        message.Tags.Count == 0
-                            ? ""
-                            : string.Join("  ", message.Tags.Select(tag => $"🏷 {tag}"));
-                    context
-                        .Get<Border>("body")
-                        .Child(
-                            _renderer.Render(
-                                message.ContentType,
-                                message.Content,
-                                new ImageOwner(item.StationId, message.Id)
-                            )
-                        );
-                }
-            );
+            }
+        );
         var sidebarPanel = new DockPanel().Children(
             new Border()
                 .Height(BarHeight)
@@ -545,6 +547,21 @@ internal sealed class MainWindow : Window
             )
             .DockBottom()
             .Child(_filters);
+        // MewUI 0.22.1 直接切换按钮显隐时可能只重放中间一条；改由等大的浮层控制显隐。
+        var jumpToLatest = new Grid()
+            .Right()
+            .Bottom()
+            .Margin(new Thickness(0, 0, 24, 16))
+            .BindIsVisible(_showJumpToLatest)
+            .Children(
+                new Button()
+                    .Content("↓")
+                    .Width(40)
+                    .Height(40)
+                    .CornerRadius(20)
+                    .ThemedFontSize(ThemeFontSize.Large)
+                    .OnClick(JumpToLatest)
+            );
         this.Title(L.T("消息盒子", "Message Box"))
             .ExtendClientAreaTitleBarHeight(BarHeight)
             .Content(
@@ -558,20 +575,7 @@ internal sealed class MainWindow : Window
                                 .Children(
                                     header,
                                     footer,
-                                    new Grid().Children(
-                                        _messages,
-                                        new Button()
-                                            .Content("↓")
-                                            .Width(40)
-                                            .Height(40)
-                                            .CornerRadius(20)
-                                            .FontSize(18)
-                                            .Right()
-                                            .Bottom()
-                                            .Margin(new Thickness(0, 0, 24, 16))
-                                            .BindIsVisible(_showJumpToLatest)
-                                            .OnClick(JumpToLatest)
-                                    )
+                                    new Grid().Children(_messages, jumpToLatest)
                                 )
                         )
                 )
@@ -645,21 +649,30 @@ internal sealed class MainWindow : Window
         _heading.Value = _selected.Label.Trim();
         SetSubscriptionSelected(true);
         BuildFilters(true);
-        LoadMessages();
-        int message = Array.FindIndex(_visible, item => item.Message.Id == messageId);
-        if (message < 0)
-            return;
-        _messages.ScrollIntoView(message);
-        _followLatest = message == _visibleCount - 1;
-        _highlighting = true;
-        try
+        LoadMessages(scrollToLatest: true, messageId: messageId);
+    }
+
+    /// <summary>
+    /// 定位并高亮通知对应的消息；目标不可见时仍回到最新消息。
+    /// </summary>
+    /// <param name="messageId">通知目标消息的标识。</param>
+    private void LocateMessage(string? messageId)
+    {
+        _highlightedMessageKey.Value = null;
+        if (messageId is not null)
         {
-            _messages.SelectedIndex = message;
+            for (int i = 0; i < _messageItems.Count; i++)
+            {
+                CachedMessage item = _messageItems[i];
+                if (item.Message.Id != messageId)
+                    continue;
+                string key = MessageKey(item);
+                _highlightedMessageKey.Value = key;
+                RequestMessageLocation(key, i);
+                return;
+            }
         }
-        finally
-        {
-            _highlighting = false;
-        }
+        JumpToLatest();
     }
 
     /// <summary>
@@ -945,10 +958,7 @@ internal sealed class MainWindow : Window
             BuildFilters(false);
         }
         if (directoryChanged || messagesChanged)
-        {
-            ResolvePendingScrollUp();
-            LoadMessages(_followLatest);
-        }
+            LoadMessages();
         else
             UpdateStatus();
     }
@@ -1105,66 +1115,52 @@ internal sealed class MainWindow : Window
     {
         foreach ((MenuItem item, string key, string name) in group.Items)
             item.Text = FilterItemText(name, group.Enabled.Contains(key));
-        LoadMessages();
+        LoadMessages(scrollToLatest: true);
     }
 
     /// <summary>
-    /// 定期同步贴底状态：滚到底部时恢复跟随，并据此显示或隐藏回到最新消息按钮。
+    /// 布局完成后确认消息定位，再按贴底状态更新回到最新消息按钮。
     /// </summary>
     private void WatchScroll()
     {
-        RestoreScrollAnchor();
-        ResolvePendingScrollUp();
-        bool atBottom = IsScrolledToBottom();
-        if (atBottom)
-            _followLatest = true;
-        _showJumpToLatest.Value = !atBottom;
-    }
-
-    /// <summary>
-    /// 消息列表滚动后，若垂直偏移减小（滚轮、拖动滚动条或键盘向上翻阅）则记下待确认的向上滚动；刷新列表引起的偏移变化不计入。
-    /// </summary>
-    private void OnMessagesScrolled()
-    {
-        RestoreScrollAnchor();
-        double offset = _messages.VerticalOffset;
-        if (!_loadingMessages && offset < _lastScrollOffset - 0.5)
-            _pendingScrollUp = true;
-        _lastScrollOffset = offset;
-    }
-
-    /// <summary>
-    /// 确认待处理的向上滚动：布局完成后若已离开底部则取消跟随最新消息；虚拟列表重估高度导致的偏移减小仍贴底，不会取消跟随。
-    /// </summary>
-    private void ResolvePendingScrollUp()
-    {
-        if (!_pendingScrollUp)
-            return;
-        _pendingScrollUp = false;
-        if (!IsScrolledToBottom())
-            _followLatest = false;
-    }
-
-    /// <summary>
-    /// 追加消息后的首次布局中，虚拟列表可能重新估算偏移导致视口跳动；按追加前记录的顶部消息位置把视口复位，随后清除锚点。
-    /// </summary>
-    private void RestoreScrollAnchor()
-    {
-        if (_loadingMessages || _scrollAnchor is not var (index, y))
-            return;
-        _scrollAnchor = null;
-        bool got = _messages.TryGetItemBounds(index, out Rect bounds);
-        if (!got || Math.Abs(bounds.Y - y) < 0.5)
-            return;
-        _loadingMessages = true;
-        try
+        if (_pendingMessageLocation is string key)
         {
-            _messages.ScrollBy(bounds.Y - y);
+            _pendingMessageLocation = null;
+            for (int i = 0; i < _messageItems.Count; i++)
+            {
+                if (MessageKey(_messageItems[i]) != key)
+                    continue;
+                if (ScrollToMessage(i))
+                    return;
+                break;
+            }
         }
-        finally
-        {
-            _loadingMessages = false;
-        }
+        _showJumpToLatest.Value = !IsScrolledToBottom();
+    }
+
+    /// <summary>
+    /// 请求定位指定消息，并在下一次布局后验证它是否进入视口。
+    /// </summary>
+    /// <param name="key">目标消息的稳定键。</param>
+    /// <param name="index">当前列表中的目标索引。</param>
+    private void RequestMessageLocation(string key, int index)
+    {
+        _pendingMessageLocation = ScrollToMessage(index) ? key : null;
+    }
+
+    /// <summary>
+    /// 将尚未进入视口的消息滚动到可见区域。先离开底部，以免估算目标行高时再次贴底。
+    /// </summary>
+    /// <param name="index">目标索引。</param>
+    /// <returns>是否发出了滚动请求。</returns>
+    private bool ScrollToMessage(int index)
+    {
+        Rect viewport = _messages.Bounds;
+        if (_realizedMessages.Any(row => row.Index == index && IntersectsViewport(row, viewport)))
+            return false;
+        _messages.SetScrollOffsets(0, 0);
+        _messages.ScrollIntoView(index);
+        return true;
     }
 
     /// <summary>
@@ -1173,11 +1169,12 @@ internal sealed class MainWindow : Window
     /// <returns>是否无需显示“回到最新消息”按钮。</returns>
     private bool IsScrolledToBottom()
     {
-        if (_visibleCount == 0)
-            return true;
-        if (!_messages.TryGetItemBounds(_visibleCount - 1, out Rect last))
-            return false;
-        return last.Bottom <= _messages.Bounds.Bottom + 1;
+        return _messageItems.Count == 0
+            || _realizedMessages.Any(row =>
+                row.Index == _messageItems.Count - 1
+                && row.Bounds.Height > 0
+                && row.Bounds.Bottom <= _messages.Bounds.Bottom + 1
+            );
     }
 
     /// <summary>
@@ -1185,18 +1182,63 @@ internal sealed class MainWindow : Window
     /// </summary>
     private void JumpToLatest()
     {
-        if (_visibleCount > 0)
-            _messages.ScrollIntoView(_visibleCount - 1);
-        _followLatest = true;
-        _pendingScrollUp = false;
+        _pendingMessageLocation = null;
+        int last = _messageItems.Count - 1;
+        if (last >= 0)
+        {
+            // 超过一屏的消息不能靠 ScrollIntoView 把整行放入视口，直接滚到它的底边。
+            double height = _messages.Bounds.Height;
+            if (
+                height > 0
+                && _realizedMessages.Any(row => row.Index == last && row.Bounds.Height > height)
+            )
+                _messages.SetScrollOffsets(0, double.MaxValue);
+            else
+                _messages.ScrollIntoView(last);
+        }
         _showJumpToLatest.Value = false;
+    }
+
+    /// <summary>
+    /// 使用键盘翻阅消息，不选择消息行，也不拦截正文链接的按键。
+    /// </summary>
+    /// <param name="e">按键事件。</param>
+    private void ScrollMessagesWithKeyboard(KeyEventArgs e)
+    {
+        if (e.Handled || e.Modifiers != ModifierKeys.None)
+            return;
+        double offset = _messages.VerticalOffset;
+        double step = Theme.Metrics.ScrollWheelStep;
+        double page = _messages.Bounds.Height;
+        switch (e.Key)
+        {
+            case Key.End:
+                JumpToLatest();
+                break;
+            case Key.Home:
+                _messages.SetScrollOffsets(0, 0);
+                break;
+            case Key.Up:
+            case Key.Down:
+                _messages.SetScrollOffsets(0, offset + (e.Key == Key.Up ? -step : step));
+                break;
+            case Key.PageUp:
+            case Key.PageDown:
+                _messages.SetScrollOffsets(0, offset + (e.Key == Key.PageUp ? -page : page));
+                break;
+            default:
+                return;
+        }
+        _pendingMessageLocation = null;
+        e.Handled = true;
     }
 
     /// <summary>
     /// 以当前导航、频道与标签条件刷新虚拟列表，不生成每条消息的视图对象；按时间正序排列，最新消息在底部。
     /// </summary>
-    /// <param name="scrollToLatest">刷新后是否滚动到最新消息；用户向上翻阅时保持位置。</param>
-    private void LoadMessages(bool scrollToLatest = true)
+    /// <param name="scrollToLatest">切换导航或筛选条件时显式定位；普通刷新由底部锚定保持视口。</param>
+    /// <param name="messageId">显式定位时优先显示的通知目标。</param>
+    private void LoadMessages(bool scrollToLatest = false, string? messageId = null)
     {
         IReadOnlyList<CachedMessage> cached = _state.Store.GetMessages(
             _selected.SubscriptionId,
@@ -1216,42 +1258,28 @@ internal sealed class MainWindow : Window
             )
             .Reverse()
             .ToArray();
-        _loadingMessages = true;
-        try
+        if (!TryApplyIncremental(visible))
         {
-            int top = scrollToLatest ? -1 : FirstVisibleIndex();
-            _scrollAnchor =
-                top >= 0 && _messages.TryGetItemBounds(top, out Rect topBounds)
-                    ? (top, topBounds.Y)
-                    : null;
-            if (!TryApplyIncremental(visible))
+            bool keepAtBottom = !scrollToLatest && IsScrolledToBottom();
+            string? anchor = scrollToLatest || keepAtBottom ? null : FirstVisibleMessageKey();
+            _messageItems = new ObservableCollection<CachedMessage>(visible);
+            _messages.ItemsSource = new ItemsView<CachedMessage>(
+                _messageItems,
+                keySelector: MessageKey
+            );
+            if (anchor is not null)
             {
-                _scrollAnchor = null;
-                string? anchor = top < 0 ? null : MessageKey(_messageItems[top]);
-                _messageItems = new ObservableCollection<CachedMessage>(visible);
-                _messages.Items(_messageItems, item => item.Message.Content, MessageKey);
-                // 重新绑定会丢弃行高缓存，不跟随最新消息时按原先顶部可见的消息重新定位。
-                if (anchor is not null && visible.Length > 0)
-                {
-                    int index = Array.FindIndex(visible, item => MessageKey(item) == anchor);
-                    _messages.ScrollIntoView(index < 0 ? visible.Length - 1 : index);
-                }
+                int index = Array.FindIndex(visible, item => MessageKey(item) == anchor);
+                if (index >= 0)
+                    RequestMessageLocation(anchor, index);
+                else
+                    JumpToLatest();
             }
-            _visible = visible;
-            _visibleCount = visible.Length;
-            if (scrollToLatest)
-            {
-                _followLatest = true;
-                _pendingScrollUp = false;
-                if (visible.Length > 0)
-                    _messages.ScrollIntoView(visible.Length - 1);
-            }
+            else if (keepAtBottom)
+                JumpToLatest();
         }
-        finally
-        {
-            _loadingMessages = false;
-            _lastScrollOffset = _messages.VerticalOffset;
-        }
+        if (scrollToLatest)
+            LocateMessage(messageId);
         UpdateStatus();
     }
 
@@ -1264,34 +1292,45 @@ internal sealed class MainWindow : Window
     private bool TryApplyIncremental(CachedMessage[] visible)
     {
         int count = _messageItems.Count;
-        if (count == 0 || visible.Length < count)
+        if (count == 0)
+            return visible.Length == 0;
+        if (visible.Length < count)
             return false;
         for (int i = 0; i < count; i++)
-        {
             if (MessageKey(_messageItems[i]) != MessageKey(visible[i]))
                 return false;
+        for (int i = 0; i < count; i++)
             if (_messageItems[i].Message.Revision != visible[i].Message.Revision)
                 _messageItems[i] = visible[i];
-        }
         for (int i = count; i < visible.Length; i++)
             _messageItems.Add(visible[i]);
         return true;
     }
 
     /// <summary>
-    /// 查找当前视口顶部第一条可见消息的索引。
+    /// 查找当前视口顶部第一条可见消息的稳定键。
     /// </summary>
-    /// <returns>消息索引；列表为空或尚未布局时为 -1。</returns>
-    private int FirstVisibleIndex()
+    /// <returns>消息键；没有已布局的可见行时为空。</returns>
+    private string? FirstVisibleMessageKey()
     {
-        double top = _messages.Bounds.Y;
-        for (int i = 0; i < _messageItems.Count; i++)
+        Rect viewport = _messages.Bounds;
+        ItemContainer? first = null;
+        foreach (ItemContainer row in _realizedMessages)
         {
-            if (_messages.TryGetItemBounds(i, out Rect bounds) && bounds.Bottom > top)
-                return i;
+            if (IntersectsViewport(row, viewport) && (first is null || row.Index < first.Index))
+                first = row;
         }
-        return -1;
+        return first?.Item is CachedMessage item ? MessageKey(item) : null;
     }
+
+    /// <summary>
+    /// 判断已布局的消息行是否与当前视口相交。
+    /// </summary>
+    /// <param name="row">已实现的消息行。</param>
+    /// <param name="viewport">消息列表视口。</param>
+    /// <returns>行是否至少有一部分可见。</returns>
+    private static bool IntersectsViewport(ItemContainer row, Rect viewport) =>
+        row.Bounds.Height > 0 && row.Bounds.Bottom > viewport.Y && row.Bounds.Y < viewport.Bottom;
 
     /// <summary>
     /// 生成消息在虚拟列表中的稳定键。
@@ -1313,10 +1352,11 @@ internal sealed class MainWindow : Window
                     : L.T("等待连接", "Waiting")
             )
             : string.Join(" / ", _state.ConnectionStates.Values.Distinct());
+        int count = _messageItems.Count;
         _status.Value =
-            _visibleCount == 0
+            count == 0
                 ? $"{L.T("暂无消息", "No messages")}   {connection}"
-                : $"{L.T($"{_visibleCount} 条消息", $"{_visibleCount} messages")}   {connection}";
+                : $"{L.T($"{count} 条消息", $"{count} messages")}   {connection}";
     }
 
     /// <summary>
