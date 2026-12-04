@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MessageBox.Core\MessageBox.Core.csproj" />
+    <ProjectReference Include="..\..\src\MessageBox.Rendering\MessageBox.Rendering.csproj" />
     <ProjectReference Include="..\..\src\MessageBox.Server\MessageBox.Server.csproj" />
   </ItemGroup>
 </Project>

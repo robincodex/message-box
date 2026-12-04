@@ -1,6 +1,12 @@
 using Aprillz.MewUI;
 using Aprillz.MewUI.Controls;
 using Aprillz.MewUI.Markdown;
+using Aprillz.MewUI.Rendering;
+using Aprillz.MewUI.Text;
+using Markdig.Helpers;
+using Markdig.Parsers;
+using Markdig.Parsers.Inlines;
+using Markdig.Syntax.Inlines;
 using MessageBox.Core.Protocol;
 using MessageBox.Core.Storage;
 using RobinCode.MessageBox.Client;
@@ -20,6 +26,8 @@ public sealed class MessageRenderer(RemoteImageLoader images)
     private static readonly MarkdownOptions SafeMarkdownOptions = new()
     {
         UseHtmlFormatting = false,
+        ConfigurePipeline = pipeline =>
+            pipeline.InlineParsers.InsertBefore<LinkInlineParser>(new SizedImageInlineParser()),
     };
 
     /// <summary>
@@ -73,12 +81,379 @@ public sealed class MessageRenderer(RemoteImageLoader images)
         var presenter = new MarkdownPresenter();
         return presenter
             .Options(SafeMarkdownOptions)
+            .Renderers(
+                new MarkdownRenderers().RegisterInline<SizedImageInline>(
+                    (image, _) =>
+                        string.IsNullOrWhiteSpace(image.Url)
+                            ? null
+                            : new SizedMarkdownImage(
+                                Images,
+                                image.Url,
+                                _owner,
+                                presenter,
+                                image.Width,
+                                image.Height
+                            )
+                )
+            )
             .ImageResolver(Images.CreateMarkdownResolver(presenter, _owner))
             .IsSelectionEnabled(true)
             .OnLinkRequested(args =>
                 LinkLauncher.TryOpen(args.ResolvedUri?.AbsoluteUri ?? args.Url)
             )
             .Markdown(markdown);
+    }
+
+    /// <summary>
+    /// 解析图片标记中的最大宽度和高度；两项均可省略，但至少需要一项。
+    /// </summary>
+    /// <param name="attributes">花括号内的属性文本。</param>
+    /// <param name="width">最大宽度。</param>
+    /// <param name="height">最大高度。</param>
+    /// <returns>属性合法时返回 true。</returns>
+    internal static bool TryParseImageSize(string attributes, out int? width, out int? height)
+    {
+        width = null;
+        height = null;
+        int? parsedWidth = null;
+        int? parsedHeight = null;
+        foreach (
+            string attribute in attributes.Split(
+                [' ', '\t', '\r', '\n'],
+                StringSplitOptions.RemoveEmptyEntries
+            )
+        )
+        {
+            string[] pair = attribute.Split('=', 2);
+            if (
+                pair.Length != 2
+                || !int.TryParse(
+                    pair[1],
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out int value
+                )
+                || value is < 1 or > 2048
+            )
+            {
+                return false;
+            }
+
+            switch (pair[0])
+            {
+                case "width" when parsedWidth is null:
+                    parsedWidth = value;
+                    break;
+                case "height" when parsedHeight is null:
+                    parsedHeight = value;
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        if (parsedWidth is null && parsedHeight is null)
+        {
+            return false;
+        }
+
+        width = parsedWidth;
+        height = parsedHeight;
+        return true;
+    }
+
+    /// <summary>
+    /// 仅识别带宽高约束的 Markdown 图片，其余图片继续使用 MewUI 的默认解析器。
+    /// </summary>
+    internal sealed class SizedImageInlineParser : InlineParser
+    {
+        /// <summary>
+        /// 创建尺寸图片解析器。
+        /// </summary>
+        public SizedImageInlineParser() => OpeningCharacters = ['!'];
+
+        /// <inheritdoc/>
+        public override bool Match(InlineProcessor processor, ref StringSlice slice)
+        {
+            if (
+                !TryParseSizedImageMarkup(
+                    slice.Text,
+                    slice.Start,
+                    slice.End,
+                    out string url,
+                    out string alternative,
+                    out int? width,
+                    out int? height,
+                    out int length
+                )
+            )
+            {
+                return false;
+            }
+
+            var image = new SizedImageInline(url, alternative, width, height);
+            if (alternative.Length > 0)
+            {
+                image.AppendChild(new LiteralInline(alternative));
+            }
+
+            processor.Emit(image);
+            slice.Start += length;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 解析一条带尺寸属性的简单 Markdown 图片标记。
+    /// </summary>
+    /// <param name="text">当前 Markdown 文本。</param>
+    /// <param name="start">图片标记起始位置。</param>
+    /// <param name="end">当前文本片段的末尾位置。</param>
+    /// <param name="url">图片地址。</param>
+    /// <param name="alternative">替代文本。</param>
+    /// <param name="width">最大显示宽度。</param>
+    /// <param name="height">最大显示高度。</param>
+    /// <param name="length">已消费的字符数。</param>
+    /// <returns>成功解析时返回 true。</returns>
+    internal static bool TryParseSizedImageMarkup(
+        string text,
+        int start,
+        int end,
+        out string url,
+        out string alternative,
+        out int? width,
+        out int? height,
+        out int length
+    )
+    {
+        url = "";
+        alternative = "";
+        width = null;
+        height = null;
+        length = 0;
+        if (start < 0 || end >= text.Length || start + 3 > end || text[start] != '!')
+        {
+            return false;
+        }
+
+        int labelEnd = text.IndexOf(']', start + 2);
+        if (
+            labelEnd < 0
+            || labelEnd + 2 > end
+            || text[start + 1] != '['
+            || text[labelEnd + 1] != '('
+        )
+        {
+            return false;
+        }
+
+        int urlEnd = text.IndexOf(')', labelEnd + 2);
+        if (urlEnd < 0 || urlEnd + 1 > end || text[urlEnd + 1] != '{')
+        {
+            return false;
+        }
+
+        int attributesEnd = text.IndexOf('}', urlEnd + 2);
+        if (
+            attributesEnd < 0
+            || attributesEnd > end
+            || !TryParseImageSize(
+                text[(urlEnd + 2)..attributesEnd],
+                out int? parsedWidth,
+                out int? parsedHeight
+            )
+        )
+        {
+            return false;
+        }
+
+        string parsedUrl = text[(labelEnd + 2)..urlEnd];
+        if (parsedUrl.Length == 0 || parsedUrl.Any(char.IsWhiteSpace))
+        {
+            return false;
+        }
+
+        url = parsedUrl;
+        alternative = text[(start + 2)..labelEnd];
+        width = parsedWidth;
+        height = parsedHeight;
+        length = attributesEnd - start + 1;
+        return true;
+    }
+
+    /// <summary>
+    /// 持有图片地址与显示边界的 Markdown 图片节点。
+    /// </summary>
+    internal sealed class SizedImageInline : LinkInline
+    {
+        /// <summary>
+        /// 创建带尺寸约束的 Markdown 图片节点。
+        /// </summary>
+        /// <param name="url">图片地址。</param>
+        /// <param name="alternative">替代文本。</param>
+        /// <param name="width">最大显示宽度。</param>
+        /// <param name="height">最大显示高度。</param>
+        public SizedImageInline(string url, string alternative, int? width, int? height)
+        {
+            base.Url = url;
+            IsImage = true;
+            Label = alternative;
+            Width = width;
+            Height = height;
+        }
+
+        /// <summary>
+        /// 获取最大显示宽度。
+        /// </summary>
+        public int? Width { get; }
+
+        /// <summary>
+        /// 获取最大显示高度。
+        /// </summary>
+        public int? Height { get; }
+    }
+
+    /// <summary>
+    /// 在 Markdown 文本布局中绘制受尺寸约束的远程图片。
+    /// </summary>
+    private sealed class SizedMarkdownImage : IInlineTextObject
+    {
+        /// <summary>
+        /// 图片加载器。
+        /// </summary>
+        private readonly RemoteImageLoader _images;
+
+        /// <summary>
+        /// 图片绝对地址。
+        /// </summary>
+        private readonly string _url;
+
+        /// <summary>
+        /// 引用图片的消息。
+        /// </summary>
+        private readonly ImageOwner? _owner;
+
+        /// <summary>
+        /// 显示图片的 Markdown 视图。
+        /// </summary>
+        private readonly MarkdownPresenter _presenter;
+
+        /// <summary>
+        /// 最大显示宽度。
+        /// </summary>
+        private readonly int? _maxWidth;
+
+        /// <summary>
+        /// 最大显示高度。
+        /// </summary>
+        private readonly int? _maxHeight;
+
+        /// <summary>
+        /// 已加载的图片。
+        /// </summary>
+        private LoadedImage? _image;
+
+        /// <summary>
+        /// 创建图片对象并开始异步加载。
+        /// </summary>
+        /// <param name="images">图片加载器。</param>
+        /// <param name="url">图片地址。</param>
+        /// <param name="owner">消息身份。</param>
+        /// <param name="presenter">Markdown 视图。</param>
+        /// <param name="maxWidth">最大显示宽度。</param>
+        /// <param name="maxHeight">最大显示高度。</param>
+        public SizedMarkdownImage(
+            RemoteImageLoader images,
+            string url,
+            ImageOwner? owner,
+            MarkdownPresenter presenter,
+            int? maxWidth,
+            int? maxHeight
+        )
+        {
+            _images = images;
+            _url = url;
+            _owner = owner;
+            _presenter = presenter;
+            _maxWidth = maxWidth;
+            _maxHeight = maxHeight;
+            _ = LoadAsync();
+        }
+
+        /// <inheritdoc/>
+        public InlineMetrics Measure()
+        {
+            if (_image is not { } image)
+            {
+                double width = _maxWidth ?? 64;
+                double height = _maxHeight ?? 64;
+                return new InlineMetrics(width, height, height);
+            }
+
+            double scale = GetScale(image);
+            double measuredWidth = image.PixelWidth * scale;
+            double measuredHeight = image.PixelHeight * scale;
+            return new InlineMetrics(measuredWidth, measuredHeight, measuredHeight);
+        }
+
+        /// <inheritdoc/>
+        public void Draw(ITextRenderContext context, Point origin)
+        {
+            if (_image is not { } image)
+            {
+                return;
+            }
+
+            double scale = GetScale(image);
+            double width = image.PixelWidth * scale;
+            double height = image.PixelHeight * scale;
+            var bitmap = image.Source.CreateImage(Application.Current.GraphicsFactory);
+            context.Graphics.DrawImage(bitmap, new Rect(origin.X, origin.Y, width, height));
+        }
+
+        /// <summary>
+        /// 异步加载图片，完成后重新测量 Markdown 文本。
+        /// </summary>
+        private async Task LoadAsync()
+        {
+            _image = await _images.LoadAsync(_url, _owner);
+            if (_image?.Source is ApngImageSource animation)
+            {
+                animation.Changed += OnImageChanged;
+            }
+
+            _presenter.InvalidateMeasure();
+            _presenter.InvalidateVisual();
+        }
+
+        /// <summary>
+        /// 动画帧变化时重绘 Markdown 视图。
+        /// </summary>
+        private void OnImageChanged() => _presenter.InvalidateVisual();
+
+        /// <summary>
+        /// 计算保持原始比例且不放大的缩放比例。
+        /// </summary>
+        /// <param name="image">已加载的图片。</param>
+        /// <returns>缩放比例。</returns>
+        private double GetScale(LoadedImage image)
+        {
+            double scale = Math.Min(
+                1,
+                Math.Min(2048.0 / image.PixelWidth, 2048.0 / image.PixelHeight)
+            );
+            if (_maxWidth is int width)
+            {
+                scale = Math.Min(scale, (double)width / image.PixelWidth);
+            }
+
+            if (_maxHeight is int height)
+            {
+                scale = Math.Min(scale, (double)height / image.PixelHeight);
+            }
+
+            return scale;
+        }
     }
 
     /// <summary>

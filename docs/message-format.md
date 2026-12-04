@@ -23,6 +23,8 @@
 - 桌面客户端会把图片缓存到本地（按内容去重），缓存时长遵循 `Cache-Control: max-age` 或 `Expires`，
   未声明时 1 天，最长 7 天；`no-store`、`no-cache` 的图片不缓存。可在桌面端「设置 → 图片缓存」或预览器的
   「清除图片缓存」按钮手动清空，之后显示的图片会重新下载。
+- Markdown 图片可用 `![说明](https://example.com/image.png){width=320 height=200}` 设置最大显示宽高，
+  `width` 和 `height` 可单独指定，范围为 1–2048；图片保持原比例且不会放大。普通图片语法不变。
 
 ```markdown
 ## 部署完成 ✅

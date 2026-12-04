@@ -13,4 +13,8 @@
   <ItemGroup>
     <ProjectReference Include="..\MessageBox.Core\MessageBox.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MessageBox.Core.Tests" />
+  </ItemGroup>
 </Project>
