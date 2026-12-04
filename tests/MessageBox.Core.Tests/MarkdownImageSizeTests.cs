@@ -122,6 +122,54 @@ public sealed class MarkdownImageSizeTests
     }
 
     /// <summary>
+    /// 验证图片后的粗体位于段落中，不会变成图片的替代文本。
+    /// </summary>
+    /// <param name="alternative">图片替代文本。</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("运行中")]
+    public void SizedImageInlineParser_PreservesFollowingBoldText(string alternative)
+    {
+        string markdown =
+            $"![{alternative}](https://cdn.dragonsong.studio/running.png){{width=25 height=25}} **自动化工作流**";
+        var builder = new MarkdownPipelineBuilder();
+        builder.InlineParsers.InsertBefore<LinkInlineParser>(
+            new MessageRenderer.SizedImageInlineParser()
+        );
+        var paragraph = Assert.IsType<ParagraphBlock>(
+            Assert.Single(Markdown.Parse(markdown, builder.Build()))
+        );
+        var inline = Assert.IsType<ContainerInline>(paragraph.Inline);
+
+        Assert.Collection(
+            inline,
+            node =>
+            {
+                var image = Assert.IsType<LinkInline>(node);
+                Assert.True(image.IsImage);
+                Assert.Equal(new Size(25, 25), MessageRenderer.ReadImageSizeFromTitle(image.Title));
+                Assert.Equal(
+                    alternative,
+                    string.Concat(
+                        image.Descendants<LiteralInline>().Select(text => text.Content.ToString())
+                    )
+                );
+            },
+            node => Assert.Equal(" ", Assert.IsType<LiteralInline>(node).Content.ToString()),
+            node =>
+            {
+                var bold = Assert.IsType<EmphasisInline>(node);
+                Assert.Equal('*', bold.DelimiterChar);
+                Assert.Equal(2, bold.DelimiterCount);
+                Assert.Equal(
+                    "自动化工作流",
+                    Assert.IsType<LiteralInline>(Assert.Single(bold)).Content.ToString()
+                );
+            }
+        );
+    }
+
+    /// <summary>
     /// 验证空替代文本的 APNG 仍按指定尺寸布局，且原始图片保持动画源。
     /// </summary>
     /// <param name="attributes">尺寸属性。</param>

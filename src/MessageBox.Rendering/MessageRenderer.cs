@@ -200,7 +200,12 @@ public sealed class MessageRenderer(RemoteImageLoader images)
             string title = FormattableString.Invariant(
                 $"{ImageSizeTitlePrefix}width={width ?? MaximumImageDimension} height={height ?? MaximumImageDimension}"
             );
-            var image = new LinkInline(url, title) { IsImage = true, Label = alternative };
+            var image = new LinkInline(url, title)
+            {
+                IsImage = true,
+                IsClosed = true,
+                Label = alternative,
+            };
             if (alternative.Length > 0)
             {
                 image.AppendChild(new LiteralInline(alternative));
