@@ -573,7 +573,7 @@ internal sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 从托盘或其他实例请求恢复并激活主界面。
+    /// 从托盘或其他实例请求恢复并激活主界面，并滚动到最新消息。
     /// </summary>
     private void ShowFromTray()
     {
@@ -581,6 +581,7 @@ internal sealed class MainWindow : Window
         if (WindowState == WindowState.Minimized)
             Restore();
         Activate();
+        JumpToLatest();
     }
 
     /// <summary>
